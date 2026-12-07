@@ -1,0 +1,543 @@
+#include "Bridge.h"
+#include "Diagnostics.h"
+#include "NativeImage.h"
+
+#include <bb/data/JsonDataAccess>
+#include <bb/system/InvokeRequest>
+#include <bb/system/InvokeReplyError>
+#include <bb/system/InvokeTargetReply>
+#include <bb/cascades/Application>
+#include <bb/system/Clipboard>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImageReader>
+#include <QLocalSocket>
+#include <QRegExp>
+#include <QTextBoundaryFinder>
+#include <QTimer>
+
+using namespace bb::system;
+
+namespace {
+bool traceRequest(const QString &op) {
+    return op == "history" || op == "contacts" || op == "send" || op == "forward" ||
+        op == "photo" || op == "video" || op == "videoPoster" || op == "avatar" ||
+        op == "download" || op == "link" || op == "edit" || op == "deleteLocal" ||
+        op == "deleteAll" || op == "read";
+}
+}
+
+Bridge::Bridge(const QString &language, QObject *parent)
+    : QObject(parent), m_language(language), workerTried(false), foreground(true), ipcFailureLogged(false), backendPid(0),
+      activeRequests(0), videoWindowCounter(0), counter(0), lastHeartbeat(0),
+      drafts(QDir::homePath() + "/signalberry-drafts.ini") {
+    // Qt 4 leaves default-constructed QElapsedTimers uninitialized.
+    lastLaunch.invalidate();
+    launchWindow.invalidate();
+    workerLaunch.invalidate();
+    uiAge.start();
+    heartbeatTimer.setInterval(15000);
+    connect(&heartbeatTimer, SIGNAL(timeout()), this, SLOT(heartbeat()));
+    heartbeatTimer.start();
+    draftTimer.setSingleShot(true);
+    draftTimer.setInterval(450);
+    connect(&draftTimer, SIGNAL(timeout()), this, SLOT(flushDrafts()));
+    bb::cascades::Application *app = bb::cascades::Application::instance();
+    connect(app, SIGNAL(fullscreen()), this, SLOT(appShown()));
+    connect(app, SIGNAL(thumbnail()), this, SLOT(appHidden()));
+    connect(app, SIGNAL(invisible()), this, SLOT(appHidden()));
+    connect(app, SIGNAL(asleep()), this, SLOT(appHidden()));
+    connect(app, SIGNAL(awake()), this, SLOT(appAwake()));
+    connect(&invoker, SIGNAL(invoked(const bb::system::InvokeRequest &)),
+            this, SLOT(invoked(const bb::system::InvokeRequest &)));
+    worker.setProcessChannelMode(QProcess::MergedChannels);
+    connect(&worker, SIGNAL(finished(int,QProcess::ExitStatus)),
+            this, SLOT(workerFinished(int,QProcess::ExitStatus)));
+    connect(&worker, SIGNAL(error(QProcess::ProcessError)), this, SLOT(workerError(QProcess::ProcessError)));
+}
+
+Bridge::~Bridge() {
+    Diagnostics::event("ui closing bridge");
+    worker.disconnect(this);
+    if (worker.state() != QProcess::NotRunning) {
+        worker.terminate();
+        if (!worker.waitForFinished(1200)) {
+            worker.kill();
+            worker.waitForFinished(500);
+        }
+    }
+}
+
+bool Bridge::isForeground() const { return foreground; }
+
+QString Bridge::exportLogs() {
+    heartbeat();
+    return Diagnostics::exportLogs();
+}
+
+void Bridge::tracePage(const QString &stage, QObject *page, int depth) {
+    if (stage != "push" && stage != "top" && stage != "pushed" && stage != "popped" &&
+        stage != "retire" && stage != "emoji-open" && stage != "emoji-close" &&
+        stage != "chat-open" && stage != "chat-parked")
+        return;
+    QString kind = page ? page->objectName() : QString("none");
+    if (kind != "conversations" && kind != "contacts" && kind != "forward" && kind != "chat" &&
+        kind != "photo" && kind != "video" && kind != "settings" && kind != "profile" &&
+        kind != "safety" && kind != "none")
+        kind = "other";
+    Diagnostics::event(QString("ui nav stage=%1 page=%2 depth=%3").arg(stage, kind).arg(depth));
+}
+
+void Bridge::traceModel(bool begin, int previous, int next, int preserved) {
+    Diagnostics::event(QString("ui chat_model phase=%1 previous=%2 next=%3 prefix=%4")
+                       .arg(begin ? "begin" : "end").arg(previous).arg(next).arg(preserved));
+}
+
+void Bridge::heartbeat() {
+    if (!Diagnostics::enabled())
+        return;
+    const qint64 now = uiAge.elapsed();
+    const qint64 gap = now - lastHeartbeat;
+    if (!foreground && gap < 59000)
+        return;
+    lastHeartbeat = now;
+    Diagnostics::event(QString("ui heartbeat uptime_ms=%1 gap_ms=%2 foreground=%3 ipc=%4 backend_pid=%5 %6")
+                       .arg(now).arg(gap).arg(foreground ? 1 : 0).arg(activeRequests).arg(backendPid)
+                       .arg(Diagnostics::memory()));
+}
+
+void Bridge::appShown() {
+    if (!foreground) {
+        foreground = true;
+        Diagnostics::event("ui foreground");
+        heartbeat();
+        emit foregroundChanged();
+    }
+}
+
+void Bridge::appHidden() {
+    if (foreground) {
+        foreground = false;
+        Diagnostics::event("ui background");
+        flushDrafts();
+        emit foregroundChanged();
+    }
+}
+
+void Bridge::appAwake() {
+    if (bb::cascades::Application::instance()->isFullscreen())
+        appShown();
+}
+
+void Bridge::invoked(const InvokeRequest &request) {
+    if (request.action() != "bb.action.OPEN" && request.action() != "bb.action.VIEW")
+        return;
+    if ((!request.target().isEmpty() && request.target() != "org.signalberry.client.chat") ||
+        (!request.mimeType().isEmpty() && request.mimeType() != "application/vnd.signalberry.chat"))
+        return;
+    const QUrl url = request.uri();
+    const QString uuid("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+    if (url.scheme() == "signalberry" && url.host() == "chat") {
+        const QRegExp path("^/(" + uuid + ")/(PNI:)?(" + uuid + ")$");
+        if (path.exactMatch(url.path()))
+            emit notificationOpened(path.cap(1).toLower(), path.cap(2) + path.cap(3).toLower());
+    } else if (url.scheme() == "pim" || url.scheme() == "data" || url.isEmpty()) {
+        const QRegExp item("(?:^|[^A-Za-z0-9_])signalberry_chat_(" + uuid + ")_(pni_)?(" + uuid + ")(?![A-Za-z0-9_-])");
+        const QString payload = QUrl::fromPercentEncoding(url.toEncoded()).left(4096) +
+            " " + QString::fromUtf8(request.data().left(4096));
+        if (item.indexIn(payload) >= 0) {
+            const QString peer = item.cap(2).isEmpty() ? item.cap(3).toLower() : "PNI:" + item.cap(3).toLower();
+            emit notificationOpened(item.cap(1).toLower(), peer);
+        }
+    }
+}
+
+void Bridge::copyText(const QString &text) {
+    bb::system::Clipboard clipboard;
+    clipboard.insert("text/plain", text.toUtf8());
+}
+
+QString Bridge::messageDisplayText(const QString &text, int wrapRunLength, bool hardWrap) const {
+    if (text.size() < wrapRunLength || wrapRunLength < 2)
+        return text;
+
+    // The normal-size Cascades label can clip unbroken runs even with soft
+    // breaks. Put explicit breaks in those runs for display at that size.
+    QTextBoundaryFinder lines(QTextBoundaryFinder::Line, text);
+    QTextBoundaryFinder graphemes;
+    QString display;
+    int copied = 0;
+    for (int start = 0, end = lines.toNextBoundary(); end >= 0; start = end, end = lines.toNextBoundary()) {
+        if (end - start < wrapRunLength)
+            continue;
+        if (!graphemes.isValid())
+            graphemes = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, text);
+        graphemes.setPosition(start);
+        int nextWrap = hardWrap ? start + wrapRunLength : start;
+        for (int pos = graphemes.toNextBoundary(); pos > start && pos < end; pos = graphemes.toNextBoundary()) {
+            if (pos < nextWrap)
+                continue;
+            const QChar before = text.at(pos - 1);
+            const QChar after = text.at(pos);
+            // Qt 4 predates emoji joiner sequences. Keep their joiners intact.
+            if (before.isSpace() || after.isSpace() || before.category() == QChar::Other_Format ||
+                after.category() == QChar::Other_Format)
+                continue;
+            display.append(text.midRef(copied, pos - copied));
+            display.append(hardWrap ? QChar('\n') : QChar(0x200b));
+            copied = pos;
+            if (hardWrap)
+                nextWrap = pos + wrapRunLength;
+        }
+    }
+    if (copied == 0)
+        return text;
+    display.append(text.midRef(copied));
+    return display;
+}
+
+QString Bridge::draftText(const QString &owner, const QString &peer) const {
+    return drafts.text(owner, peer);
+}
+
+void Bridge::saveDraft(const QString &owner, const QString &peer, const QString &text) {
+    if (drafts.save(owner, peer, text) && !draftTimer.isActive())
+        draftTimer.start();
+}
+
+void Bridge::flushDrafts() {
+    draftTimer.stop();
+    drafts.sync();
+}
+
+bool Bridge::hasFile(const QString &path) const {
+    return QFileInfo(path).isFile();
+}
+
+QVariant Bridge::preview(const QString &path, int limit, bool square) const {
+    const QString file = QFileInfo(path).canonicalFilePath();
+    const QString base = QDir(QDir::homePath() + "/signalberry").canonicalPath();
+    if (base.isEmpty() || (!file.startsWith(base + "/photos/") && !file.startsWith(base + "/avatars/")))
+        return QVariant();
+
+    QImageReader reader(file);
+    reader.setDecideFormatFromContent(true);
+    const QSize source = reader.size();
+    const QByteArray format = reader.format().toLower();
+    if (!source.isValid() || source.width() > 16384 || source.height() > 16384)
+        return QVariant();
+    // Qt's JPEG reader scales in the decoder. Other BB10 plugins may decode the
+    // full bitmap first, so apply a lower allocation limit to those formats.
+    const bool jpeg = format == "jpeg" || format == "jpg";
+    const qint64 pixels = qint64(source.width()) * source.height();
+    if (pixels > (jpeg ? 64 : 12) * 1024 * 1024)
+        return QVariant();
+    limit = qBound(32, limit, 1440);
+    QSize scaled = source;
+    if (scaled.width() > limit || scaled.height() > limit)
+        scaled.scale(QSize(limit, limit), Qt::KeepAspectRatio);
+    reader.setScaledSize(scaled.expandedTo(QSize(1, 1)));
+    QImage image = reader.read();
+    if (image.isNull()) return QVariant();
+    if (square) {
+        const int side = qMin(image.width(), image.height());
+        image = image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side);
+    }
+    return cascadesImage(image);
+}
+
+QVariant Bridge::sendingIcon() {
+    if (!m_sendingIcon.isValid())
+        m_sendingIcon = cascadesImage(QImage(":/signalberry/clock.png"));
+    return m_sendingIcon;
+}
+
+QString Bridge::request(const QString &operation, QVariantMap args) {
+    return queueRequest(operation, args, 0);
+}
+
+QVariantMap Bridge::queueMessage(const QVariantMap &args) {
+    qint64 queuedAt = 0;
+    QVariantMap message;
+    message["id"] = queueRequest("send", args, &queuedAt);
+    message["sent"] = queuedAt;
+    return message;
+}
+
+QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 *queuedAt) {
+    QLocalSocket *s = new QLocalSocket(this);
+    QString id = QString::number(++counter);
+    s->setProperty("id", id);
+    s->setProperty("op", operation);
+    s->setProperty("startedAt", uiAge.elapsed());
+    ++activeRequests;
+    if (traceRequest(operation))
+        Diagnostics::event(QString("ui ipc begin id=%1 op=%2 pending=%3").arg(id, operation).arg(activeRequests));
+    args["op"] = operation;
+    args["language"] = m_language;
+    if (operation == "send" || operation == "forward") {
+        const qint64 sent = QDateTime::currentMSecsSinceEpoch();
+        args["queuedAt"] = sent;
+        if (queuedAt) *queuedAt = sent;
+    }
+    if (operation == "send") {
+        const QString owner = args.value("owner").toString();
+        const QString peer = args.value("peer").toString();
+        const QString text = args.value("text").toString();
+        if (!text.isEmpty() && drafts.text(owner, peer) == text) {
+            s->setProperty("draftOwner", owner);
+            s->setProperty("draftPeer", peer);
+            s->setProperty("draftText", text);
+            s->setProperty("draftRevision", drafts.revision(owner, peer));
+        }
+    }
+    // Qt Quick passes numeric values as doubles. JSON integers are part of the IPC contract.
+    if (args.contains("value")) args["value"] = args["value"].toInt();
+    if (args.contains("before")) args["before"] = args["before"].toLongLong();
+    if (args.contains("attachment")) args["attachment"] = args["attachment"].toLongLong();
+    if (args.contains("message")) args["message"] = args["message"].toLongLong();
+    if (args.contains("through")) args["through"] = args["through"].toLongLong();
+    if (args.contains("floor")) args["floor"] = args["floor"].toLongLong();
+    if (args.contains("read")) {
+        QVariantList stamps = args["read"].toList();
+        for (int i = 0; i < stamps.size(); ++i) stamps[i] = stamps[i].toLongLong();
+        args["read"] = stamps;
+    }
+    s->setProperty("args", args);
+    connect(s, SIGNAL(connected()), this, SLOT(connected()));
+    connect(s, SIGNAL(readyRead()), this, SLOT(received()));
+    connect(s, SIGNAL(error(QLocalSocket::LocalSocketError)), this, SLOT(ended()));
+    connect(s, SIGNAL(disconnected()), this, SLOT(ended()));
+    QTimer *timeout = new QTimer(s);
+    timeout->setSingleShot(true);
+    connect(timeout, SIGNAL(timeout()), this, SLOT(timedOut()));
+    const bool uploading = operation == "send" && !args.value("path").toString().isEmpty();
+    timeout->start(uploading || operation == "forward" ? 920000 : operation == "status" ? 5000 : 190000);
+    // Some Qt 4 socket errors arrive inside connectToServer. Queue the connection so the
+    // page has the request id before it can receive a reply.
+    QMetaObject::invokeMethod(this, "openSocket", Qt::QueuedConnection, Q_ARG(QObject*, s));
+    return id;
+}
+
+void Bridge::openSocket(QObject *obj) {
+    QLocalSocket *s = qobject_cast<QLocalSocket*>(obj);
+    s->connectToServer(QDir::homePath() + "/signalberry/ipc");
+}
+
+void Bridge::connected() {
+    QLocalSocket *s = qobject_cast<QLocalSocket*>(sender());
+    bb::data::JsonDataAccess json;
+    QByteArray buffer;
+    json.saveToBuffer(s->property("args"), &buffer);
+    buffer.append('\n');
+    s->write(buffer);
+}
+
+void Bridge::received() {
+    QLocalSocket *s = qobject_cast<QLocalSocket*>(sender());
+    if (!s->canReadLine()) return;
+    bb::data::JsonDataAccess json;
+    const QVariantMap res = json.loadFromBuffer(s->readLine()).toMap();
+    const QVariant data = res.value("data");
+    QString error = json.hasError() ? tr("Błąd odpowiedzi usługi.") : res.value("error").toString();
+    if (s->property("op") == "status" && error.isEmpty()) {
+        const QVariantMap status = data.toMap();
+        const QString state = status.value("state").toString();
+        if (state.isEmpty()) {
+            error = tr("Usługa SignalBerry zwróciła niepełny stan.");
+        } else {
+            const int pid = status.value("pid").toInt();
+            if (ipcFailureLogged || lastBackendState != state || backendPid != pid) {
+                backendPid = pid;
+                const QString knownState = state == "online" || state == "offline" || state == "unlinked" ||
+                    state == "linking" || state == "starting" ? state : QString("other");
+                Diagnostics::event(QString("local service state=%1 backend_pid=%2").arg(knownState).arg(backendPid));
+                lastBackendState = state;
+                ipcFailureLogged = false;
+            }
+            launchWindow.invalidate();
+            launchFailure.clear();
+            workerFailure.clear();
+            workerTried = false;
+        }
+    }
+    if (!error.isEmpty())
+        reportIPCFailure(s, json.hasError() ? "invalid_response" : "error_response");
+    finish(s, data, error);
+}
+
+void Bridge::finish(QObject *obj, const QVariant &data, const QString &error) {
+    if (obj->property("done").toBool()) return;
+    obj->setProperty("done", true);
+    --activeRequests;
+    const QString id = obj->property("id").toString();
+    const QString op = obj->property("op").toString();
+    if (traceRequest(op)) {
+        const qint64 elapsed = uiAge.elapsed() - obj->property("startedAt").toLongLong();
+        Diagnostics::event(QString("ui ipc end id=%1 op=%2 ok=%3 elapsed_ms=%4 pending=%5")
+                           .arg(id, op).arg(error.isEmpty() ? 1 : 0).arg(elapsed).arg(activeRequests));
+    }
+    const QString owner = obj->property("draftOwner").toString();
+    const QString peer = obj->property("draftPeer").toString();
+    if (error.isEmpty() && !owner.isEmpty() &&
+        drafts.clearSent(owner, peer, obj->property("draftText").toString(),
+                         obj->property("draftRevision").toULongLong())) {
+        flushDrafts();
+        emit draftSent(owner, peer);
+    }
+    emit result(id, op, data, error);
+    obj->deleteLater();
+}
+
+void Bridge::ended() {
+    QLocalSocket *s = qobject_cast<QLocalSocket*>(sender());
+    if (s->property("done").toBool()) return;
+    if (s->canReadLine()) { received(); return; }
+    reportIPCFailure(s, QString("socket_error_%1").arg(int(s->error())));
+    if (s->property("op") == "status") launch();
+    finish(s, QVariant(), unavailable());
+}
+
+void Bridge::timedOut() {
+    QObject *socket = sender()->parent();
+    if (socket->property("done").toBool()) return;
+    reportIPCFailure(socket, "timeout");
+    if (socket->property("op") == "status") launch();
+    finish(socket, QVariant(), tr("Usługa SignalBerry nie odpowiedziała na żądanie."));
+}
+
+void Bridge::reportIPCFailure(QObject *socket, const QString &reason) {
+    const QString op = socket->property("op").toString();
+    if (op == "status") {
+        if (ipcFailureLogged)
+            return;
+        ipcFailureLogged = true;
+    }
+    Diagnostics::event(QString("local request op=%1 result=%2").arg(op, reason));
+}
+
+void Bridge::retirePage(QObject *page) {
+    if (page && !page->property("signalBerryRetiring").toBool()) {
+        page->setProperty("signalBerryRetiring", true);
+        QTimer::singleShot(400, page, SLOT(deleteLater()));
+    }
+}
+
+void Bridge::retryService() {
+    launchWindow.invalidate();
+    lastLaunch.invalidate();
+    workerTried = worker.state() != QProcess::NotRunning;
+    workerFailure.clear();
+    launchFailure.clear();
+}
+
+void Bridge::launch() {
+    if (worker.state() != QProcess::NotRunning)
+        return;
+    const bool firstAttempt = !launchWindow.isValid();
+    if (firstAttempt) {
+        launchWindow.start();
+        lastLaunch.invalidate();
+    }
+    if (!firstAttempt && foreground && !workerTried &&
+        (!launchFailure.isEmpty() || launchWindow.elapsed() >= 6500)) {
+        launchWorker();
+        return;
+    }
+    if (lastLaunch.isValid() && lastLaunch.elapsed() < 4000) return;
+    lastLaunch.start();
+    Diagnostics::event("local service start requested");
+    InvokeRequest req;
+    req.setTarget("org.signalberry.client.service");
+    req.setAction("org.signalberry.client.START");
+    req.setUri(QUrl("data://local"));
+    InvokeTargetReply *reply = invoker.invoke(req);
+    if (reply) {
+        reply->setParent(this);
+        connect(reply, SIGNAL(finished()), this, SLOT(invokeFinished()));
+    } else {
+        Diagnostics::event("local service start request unavailable");
+    }
+}
+
+void Bridge::invokeFinished() {
+    InvokeTargetReply *reply = qobject_cast<InvokeTargetReply *>(sender());
+    if (!reply) return;
+    const InvokeReplyError::Type error = reply->error();
+    if (error == InvokeReplyError::None)
+        launchFailure.clear();
+    else {
+        Diagnostics::event(QString("local service launch rejected code=%1").arg(int(error)));
+        launchFailure = tr("BB10 nie uruchomił usługi SignalBerry (kod %1).").arg(int(error));
+    }
+    reply->deleteLater();
+}
+
+void Bridge::launchWorker() {
+    workerTried = true;
+    const QString nativeDir = QDir::current().absoluteFilePath("app/native");
+    const QString program = nativeDir + "/signalberryd";
+    const QFileInfo binary(program);
+    if (!binary.isFile()) {
+        Diagnostics::event("local service executable missing");
+        workerFailure = tr("BB10 nie widzi pliku signalberryd w zainstalowanej paczce.");
+        return;
+    }
+    if (!binary.isExecutable()) {
+        Diagnostics::event("local service executable permission denied");
+        workerFailure = tr("BB10 nie nadał plikowi signalberryd prawa wykonania.");
+        return;
+    }
+    // Run only our bundled worker, in the application's existing sandbox.
+    // The engine lock prevents it from competing with an already started service.
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("LD_LIBRARY_PATH", nativeDir + "/lib:/usr/lib/qt4/lib");
+    worker.setProcessEnvironment(environment);
+    const QString home = QDir::homePath();
+    workerLaunch.start();
+    Diagnostics::event("local service starting as child");
+    worker.start(program, QStringList() << "-foreground"
+                 << "-data" << home + "/signalberry" << "-shared" << home + "/../shared", QIODevice::ReadOnly);
+}
+
+void Bridge::workerFinished(int code, QProcess::ExitStatus status) {
+    Diagnostics::event(QString("local service child ended code=%1 crash=%2").arg(code).arg(status == QProcess::CrashExit));
+    const QByteArray output = worker.readAll();
+    if (output.contains("ldqnx") || output.contains("Could not resolve")) {
+        workerFailure = tr("Program ładujący BB10 nie załadował bibliotek procesu signalberryd.");
+        return;
+    }
+    if (status == QProcess::CrashExit)
+        workerFailure = tr("Proces signalberryd zakończył się awarią.");
+    else if (code != 0)
+        workerFailure = tr("Proces signalberryd zakończył się podczas uruchamiania (kod %1).").arg(code);
+}
+
+void Bridge::workerError(QProcess::ProcessError error) {
+    Diagnostics::event(QString("local service child process error=%1").arg(int(error)));
+    if (error == QProcess::FailedToStart)
+        workerFailure = tr("BB10 nie uruchomił pliku signalberryd w trybie zapasowym.");
+}
+
+QString Bridge::unavailable() const {
+    QFile file(QDir::homePath() + "/signalberry/startup-error");
+    if (file.open(QIODevice::ReadOnly)) {
+        const QByteArray stage = file.read(32);
+        if (stage == "database")
+            return tr("Usługa SignalBerry nie otworzyła lokalnej bazy.");
+        if (stage == "socket")
+            return tr("Usługa SignalBerry nie otworzyła połączenia lokalnego.");
+    }
+    if (!workerFailure.isEmpty())
+        return workerFailure;
+    if (worker.state() != QProcess::NotRunning) {
+        if (workerLaunch.elapsed() >= 10000)
+            return tr("Proces signalberryd działa, ale nie odpowiada przez połączenie lokalne.");
+        return tr("Uruchamiam proces zapasowy SignalBerry…");
+    }
+    if (!launchFailure.isEmpty())
+        return launchFailure;
+    return tr("Czekam na uruchomienie usługi SignalBerry przez BB10…");
+}

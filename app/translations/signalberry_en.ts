@@ -1,0 +1,944 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
+<TS version="2.0" language="en_GB" sourcelanguage="pl_PL">
+    <defaultcodec>UTF-8</defaultcodec>
+    <context>
+        <name>AppSettings</name>
+        <message>
+            <source>Nie udało się zmienić automatycznego uruchamiania.</source>
+            <translation>Could not change the start-on-boot setting.</translation>
+        </message>
+        <message>
+            <source>Nie udało się zmienić automatycznego uruchamiania (kod %1).</source>
+            <translation>Could not change the start-on-boot setting (code %1).</translation>
+        </message>
+    </context>
+    <context>
+        <name>Bridge</name>
+        <message>
+            <source>Błąd odpowiedzi usługi.</source>
+            <translation>Invalid response from the service.</translation>
+        </message>
+        <message>
+            <source>Usługa SignalBerry zwróciła niepełny stan.</source>
+            <translation>The SignalBerry service returned incomplete status information.</translation>
+        </message>
+        <message>
+            <source>Usługa SignalBerry nie odpowiedziała na żądanie.</source>
+            <translation>The SignalBerry service did not respond.</translation>
+        </message>
+        <message>
+            <source>BB10 nie uruchomił usługi SignalBerry (kod %1).</source>
+            <translation>BB10 did not start the SignalBerry service (code %1).</translation>
+        </message>
+        <message>
+            <source>BB10 nie widzi pliku signalberryd w zainstalowanej paczce.</source>
+            <translation>BB10 could not find signalberryd in the installed package.</translation>
+        </message>
+        <message>
+            <source>BB10 nie nadał plikowi signalberryd prawa wykonania.</source>
+            <translation>BB10 did not grant permission to execute signalberryd.</translation>
+        </message>
+        <message>
+            <source>Program ładujący BB10 nie załadował bibliotek procesu signalberryd.</source>
+            <translation>The BB10 loader could not load the signalberryd libraries.</translation>
+        </message>
+        <message>
+            <source>Proces signalberryd zakończył się awarią.</source>
+            <translation>The signalberryd process crashed.</translation>
+        </message>
+        <message>
+            <source>Proces signalberryd zakończył się podczas uruchamiania (kod %1).</source>
+            <translation>The signalberryd process exited during startup (code %1).</translation>
+        </message>
+        <message>
+            <source>BB10 nie uruchomił pliku signalberryd w trybie zapasowym.</source>
+            <translation>BB10 could not start signalberryd in fallback mode.</translation>
+        </message>
+        <message>
+            <source>Usługa SignalBerry nie otworzyła lokalnej bazy.</source>
+            <translation>The SignalBerry service could not open its local database.</translation>
+        </message>
+        <message>
+            <source>Usługa SignalBerry nie otworzyła połączenia lokalnego.</source>
+            <translation>The SignalBerry service could not open its local connection.</translation>
+        </message>
+        <message>
+            <source>Proces signalberryd działa, ale nie odpowiada przez połączenie lokalne.</source>
+            <translation>The signalberryd process is running but is not responding over the local connection.</translation>
+        </message>
+        <message>
+            <source>Uruchamiam proces zapasowy SignalBerry…</source>
+            <translation>Starting the fallback SignalBerry process…</translation>
+        </message>
+        <message>
+            <source>Czekam na uruchomienie usługi SignalBerry przez BB10…</source>
+            <translation>Waiting for BB10 to start the SignalBerry service…</translation>
+        </message>
+    </context>
+    <context>
+        <name>Chat</name>
+        <message>
+            <source>24 godziny</source>
+            <translation>24 hours</translation>
+        </message>
+        <message>
+            <source>7 dni</source>
+            <translation>7 days</translation>
+        </message>
+        <message>
+            <source>30 dni</source>
+            <translation>30 days</translation>
+        </message>
+        <message>
+            <source>Bezterminowo</source>
+            <translation>Until unpinned</translation>
+        </message>
+        <message>
+            <source>Załącznik</source>
+            <translation>Attachment</translation>
+        </message>
+        <message>
+            <source>Przypięta wiadomość jest niedostępna.</source>
+            <translation>The pinned message is unavailable.</translation>
+        </message>
+        <message>
+            <source>Usunąć wiadomość u wszystkich w tej rozmowie?</source>
+            <translation>Delete this message for everyone in this chat?</translation>
+        </message>
+        <message>
+            <source>Usunąć wiadomość z historii na tym BlackBerry?</source>
+            <translation>Delete this message from the history on this BlackBerry?</translation>
+        </message>
+        <message>
+            <source>Nie udało się otworzyć załącznika.</source>
+            <translation>Could not open the attachment.</translation>
+        </message>
+        <message>
+            <source>Zapisano plik.</source>
+            <translation>File saved.</translation>
+        </message>
+        <message>
+            <source>Łączenie z Signalem…</source>
+            <translation>Connecting to Signal…</translation>
+        </message>
+        <message>
+            <source>Przypięte wiadomości (%1)</source>
+            <translation>Pinned messages (%1)</translation>
+        </message>
+        <message>
+            <source>Wczytuję starsze wiadomości</source>
+            <translation>Loading older messages</translation>
+        </message>
+        <message>
+            <source>Najnowsze wiadomości</source>
+            <translation>Latest messages</translation>
+        </message>
+        <message>
+            <source>Wczytuję rozmowę…</source>
+            <translation>Loading chat…</translation>
+        </message>
+        <message>
+            <source>Brak wiadomości</source>
+            <translation>No messages</translation>
+        </message>
+        <message>
+            <source>Zapisywanie załącznika…</source>
+            <translation>Saving attachment…</translation>
+        </message>
+        <message>
+            <source>Przygotowuję miniaturę filmu…</source>
+            <translation>Preparing video thumbnail…</translation>
+        </message>
+        <message>
+            <source>Zapisywanie edycji…</source>
+            <translation>Saving changes…</translation>
+        </message>
+        <message>
+            <source>Wczytuję film…</source>
+            <translation>Loading video…</translation>
+        </message>
+        <message>
+            <source>Otwieram zdjęcie…</source>
+            <translation>Opening photo…</translation>
+        </message>
+        <message>
+            <source>Wybierz reakcję</source>
+            <translation>Choose a reaction</translation>
+        </message>
+        <message>
+            <source>Usuń</source>
+            <translation>Delete</translation>
+        </message>
+        <message>
+            <source>Zamknij wybór reakcji</source>
+            <translation>Close reaction picker</translation>
+        </message>
+        <message>
+            <source>Odpowiedź do siebie</source>
+            <translation>Replying to yourself</translation>
+        </message>
+        <message>
+            <source>Cytowana wiadomość</source>
+            <translation>Quoted message</translation>
+        </message>
+        <message>
+            <source>Usuń cytat</source>
+            <translation>Remove quote</translation>
+        </message>
+        <message>
+            <source>Przypnij na</source>
+            <translation>Pin for</translation>
+        </message>
+        <message>
+            <source>Przypnij</source>
+            <translation>Pin</translation>
+        </message>
+        <message>
+            <source>Anuluj</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Przypięte wiadomości</source>
+            <translation>Pinned messages</translation>
+        </message>
+        <message>
+            <source>Zamknij</source>
+            <translation>Close</translation>
+        </message>
+        <message>
+            <source>Usuń wiadomość</source>
+            <translation>Delete message</translation>
+        </message>
+        <message>
+            <source>Dołącz plik do 90 MiB</source>
+            <translation>Attach a file up to 90 MiB</translation>
+        </message>
+        <message>
+            <source>Zapisz załącznik</source>
+            <translation>Save attachment</translation>
+        </message>
+    </context>
+    <context>
+        <name>ChatTitleBar</name>
+        <message>
+            <source>Wróć</source>
+            <translation>Back</translation>
+        </message>
+        <message>
+            <source>Profil kontaktu</source>
+            <translation>Contact profile</translation>
+        </message>
+    </context>
+    <context>
+        <name>Composer</name>
+        <message>
+            <source>Edycja wiadomości</source>
+            <translation>Editing message</translation>
+        </message>
+        <message>
+            <source>Anuluj edycję</source>
+            <translation>Cancel editing</translation>
+        </message>
+        <message>
+            <source>Usuń załącznik</source>
+            <translation>Remove attachment</translation>
+        </message>
+        <message>
+            <source>Zamknij emoji</source>
+            <translation>Close emoji picker</translation>
+        </message>
+        <message>
+            <source>Emoji</source>
+            <translation>Emoji</translation>
+        </message>
+        <message>
+            <source>Wiadomość</source>
+            <translation>Message</translation>
+        </message>
+        <message>
+            <source>Dołącz plik</source>
+            <translation>Attach file</translation>
+        </message>
+        <message>
+            <source>Wyślij</source>
+            <translation>Send</translation>
+        </message>
+    </context>
+    <context>
+        <name>ContactProfile</name>
+        <message>
+            <source>Mój profil</source>
+            <translation>My profile</translation>
+        </message>
+        <message>
+            <source>Profil kontaktu</source>
+            <translation>Contact profile</translation>
+        </message>
+        <message>
+            <source>Odłączyć urządzenie?</source>
+            <translation>Unlink this device?</translation>
+        </message>
+        <message>
+            <source>SignalBerry przestanie odbierać wiadomości. Ponowne połączenie będzie wymagało zeskanowania kodu QR.</source>
+            <translation>SignalBerry will stop receiving messages. To link this device again, scan a new QR code.</translation>
+        </message>
+        <message>
+            <source>Odłącz</source>
+            <translation>Unlink</translation>
+        </message>
+        <message>
+            <source>Anuluj</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Zdjęcie profilowe</source>
+            <translation>Profile photo</translation>
+        </message>
+        <message>
+            <source>Numer niedostępny</source>
+            <translation>Phone number unavailable</translation>
+        </message>
+        <message>
+            <source>Synchronizuj kontakty</source>
+            <translation>Sync contacts</translation>
+        </message>
+        <message>
+            <source>Odłącz urządzenie</source>
+            <translation>Unlink device</translation>
+        </message>
+        <message>
+            <source>Numer bezpieczeństwa</source>
+            <translation>Safety number</translation>
+        </message>
+    </context>
+    <context>
+        <name>Contacts</name>
+        <message>
+            <source>Przekaż wiadomość</source>
+            <translation>Forward message</translation>
+        </message>
+        <message>
+            <source>Przekaż</source>
+            <translation>Forward</translation>
+        </message>
+        <message>
+            <source>Anuluj</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Przekaż do</source>
+            <translation>Forward to</translation>
+        </message>
+        <message>
+            <source>Nowa rozmowa</source>
+            <translation>New chat</translation>
+        </message>
+        <message>
+            <source>Synchronizuj kontakty</source>
+            <translation>Sync contacts</translation>
+        </message>
+        <message>
+            <source>Szukaj kontaktu</source>
+            <translation>Search contacts</translation>
+        </message>
+        <message>
+            <source>Przekazać wiadomość do %1?</source>
+            <translation>Forward the message to %1?</translation>
+        </message>
+        <message>
+            <source>Przekazuję wiadomość…</source>
+            <translation>Forwarding message…</translation>
+        </message>
+        <message>
+            <source>Brak pasujących kontaktów.</source>
+            <translation>No matching contacts.</translation>
+        </message>
+        <message>
+            <source>Brak kontaktów.</source>
+            <translation>No contacts.</translation>
+        </message>
+    </context>
+    <context>
+        <name>ConversationList</name>
+        <message>
+            <source>Szkic: %1</source>
+            <translation>Draft: %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>EmojiModel</name>
+        <message>
+            <source>Najczęściej używane</source>
+            <translation>Frequently used</translation>
+        </message>
+        <message>
+            <source>Twarze i emocje</source>
+            <translation>Smileys and emotions</translation>
+        </message>
+        <message>
+            <source>Ludzie</source>
+            <translation>People</translation>
+        </message>
+        <message>
+            <source>Zwierzęta i natura</source>
+            <translation>Animals and nature</translation>
+        </message>
+        <message>
+            <source>Jedzenie i napoje</source>
+            <translation>Food and drink</translation>
+        </message>
+        <message>
+            <source>Podróże i miejsca</source>
+            <translation>Travel and places</translation>
+        </message>
+        <message>
+            <source>Aktywności</source>
+            <translation>Activities</translation>
+        </message>
+        <message>
+            <source>Przedmioty</source>
+            <translation>Objects</translation>
+        </message>
+        <message>
+            <source>Symbole</source>
+            <translation>Symbols</translation>
+        </message>
+        <message>
+            <source>Flagi</source>
+            <translation>Flags</translation>
+        </message>
+    </context>
+    <context>
+        <name>LinkPanel</name>
+        <message>
+            <source>Połącz z Signalem</source>
+            <translation>Link to Signal</translation>
+        </message>
+        <message>
+            <source>Na głównym telefonie otwórz Signal, wybierz Ustawienia, a następnie Połączone urządzenia. Dodaj urządzenie i zeskanuj kod.</source>
+            <translation>Open Signal on your primary phone and go to Settings, then Linked Devices. Add a device and scan this code.</translation>
+        </message>
+        <message>
+            <source>Pokaż kod QR</source>
+            <translation>Show QR code</translation>
+        </message>
+        <message>
+            <source>Ponów połączenie z usługą</source>
+            <translation>Retry service connection</translation>
+        </message>
+        <message>
+            <source>Uruchamiam SignalBerry…</source>
+            <translation>Starting SignalBerry…</translation>
+        </message>
+        <message>
+            <source>Pobieram kod QR…</source>
+            <translation>Getting QR code…</translation>
+        </message>
+    </context>
+    <context>
+        <name>MessageRow</name>
+        <message>
+            <source>Wysyłanie wiadomości</source>
+            <translation>Sending message</translation>
+        </message>
+        <message>
+            <source>Wiadomość</source>
+            <translation>Message</translation>
+        </message>
+        <message>
+            <source>Cytuj</source>
+            <translation>Reply</translation>
+        </message>
+        <message>
+            <source>Reakcja</source>
+            <translation>React</translation>
+        </message>
+        <message>
+            <source>Przekaż</source>
+            <translation>Forward</translation>
+        </message>
+        <message>
+            <source>Odepnij</source>
+            <translation>Unpin</translation>
+        </message>
+        <message>
+            <source>Przypnij</source>
+            <translation>Pin</translation>
+        </message>
+        <message>
+            <source>Kopiuj tekst</source>
+            <translation>Copy text</translation>
+        </message>
+        <message>
+            <source>Edytuj</source>
+            <translation>Edit</translation>
+        </message>
+        <message>
+            <source>Zapisz załącznik</source>
+            <translation>Save attachment</translation>
+        </message>
+        <message>
+            <source>Usuń u wszystkich</source>
+            <translation>Delete for everyone</translation>
+        </message>
+        <message>
+            <source>Usuń na tym urządzeniu</source>
+            <translation>Delete on this device</translation>
+        </message>
+        <message>
+            <source>Ty</source>
+            <translation>You</translation>
+        </message>
+        <message>
+            <source>Załącznik</source>
+            <translation>Attachment</translation>
+        </message>
+        <message>
+            <source>Otwórz zdjęcie</source>
+            <translation>Open photo</translation>
+        </message>
+        <message>
+            <source>Odtwórz film</source>
+            <translation>Play video</translation>
+        </message>
+        <message>
+            <source>Edytowano · %1</source>
+            <translation>Edited · %1</translation>
+        </message>
+    </context>
+    <context>
+        <name>PhotoViewer</name>
+        <message>
+            <source>Zapisz zdjęcie</source>
+            <translation>Save photo</translation>
+        </message>
+        <message>
+            <source>Podgląd jest niedostępny. Użyj opcji Zapisz zdjęcie.</source>
+            <translation>Preview unavailable. Use Save photo to download it.</translation>
+        </message>
+        <message>
+            <source>Podgląd zdjęcia jest niedostępny.</source>
+            <translation>Photo preview unavailable.</translation>
+        </message>
+    </context>
+    <context>
+        <name>SafetyNumber</name>
+        <message>
+            <source>Numer bezpieczeństwa</source>
+            <translation>Safety number</translation>
+        </message>
+        <message>
+            <source>Kopiuj numer</source>
+            <translation>Copy number</translation>
+        </message>
+        <message>
+            <source>Potwierdź</source>
+            <translation>Confirm</translation>
+        </message>
+        <message>
+            <source>Anuluj</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Zweryfikowano na tym urządzeniu</source>
+            <translation>Verified on this device</translation>
+        </message>
+        <message>
+            <source>Klucz się zmienił. Wysyłanie jest wstrzymane. Porównaj nowy numer.</source>
+            <translation>The key changed. Sending is paused. Compare the new safety number.</translation>
+        </message>
+        <message>
+            <source>Klucz się zmienił. Wysyłanie jest wstrzymane. Odśwież klucz z Signal.</source>
+            <translation>The key changed. Sending is paused. Refresh the key from Signal.</translation>
+        </message>
+        <message>
+            <source>Niezweryfikowany</source>
+            <translation>Unverified</translation>
+        </message>
+        <message>
+            <source>Klucz kontaktu nie jest jeszcze zapisany. Pobierz go z Signal.</source>
+            <translation>This contact's key is not saved yet. Retrieve it from Signal.</translation>
+        </message>
+        <message>
+            <source>Numer bezpieczeństwa nie jest jeszcze dostępny dla tego kontaktu.</source>
+            <translation>A safety number is not available for this contact yet.</translation>
+        </message>
+        <message>
+            <source>Wczytuję klucz…</source>
+            <translation>Loading key…</translation>
+        </message>
+        <message>
+            <source>Kod QR numeru bezpieczeństwa</source>
+            <translation>Safety number QR code</translation>
+        </message>
+        <message>
+            <source>Porównajcie numer osobiście lub przez osobny, zaufany kanał. Kontakt może też zeskanować ten kod QR w oficjalnym Signal.</source>
+            <translation>Compare the number in person or over a separate, trusted channel. Your contact can also scan this QR code in the official Signal app.</translation>
+        </message>
+        <message>
+            <source>Oznacz jako zweryfikowany</source>
+            <translation>Mark as verified</translation>
+        </message>
+        <message>
+            <source>Potwierdź numer bezpieczeństwa</source>
+            <translation>Confirm safety number</translation>
+        </message>
+        <message>
+            <source>Czy cały numer jest zgodny z numerem wyświetlanym u kontaktu?</source>
+            <translation>Does the entire number match the number shown on your contact's device?</translation>
+        </message>
+        <message>
+            <source>Usuń oznaczenie weryfikacji</source>
+            <translation>Remove verification</translation>
+        </message>
+        <message>
+            <source>Usunąć oznaczenie weryfikacji?</source>
+            <translation>Remove verification?</translation>
+        </message>
+        <message>
+            <source>SignalBerry zezwoli na wysyłanie bez uprzedniego potwierdzenia klucza.</source>
+            <translation>SignalBerry will allow sending without first verifying the key.</translation>
+        </message>
+        <message>
+            <source>Odśwież klucz z Signal</source>
+            <translation>Refresh key from Signal</translation>
+        </message>
+    </context>
+    <context>
+        <name>Settings</name>
+        <message>
+            <source>Wygląd</source>
+            <translation>Appearance</translation>
+        </message>
+        <message>
+            <source>Rozmowy</source>
+            <translation>Chats</translation>
+        </message>
+        <message>
+            <source>Powiadomienia</source>
+            <translation>Notifications</translation>
+        </message>
+        <message>
+            <source>Dane i pamięć</source>
+            <translation>Data and storage</translation>
+        </message>
+        <message>
+            <source>O aplikacji</source>
+            <translation>About</translation>
+        </message>
+        <message>
+            <source>Ustawienia</source>
+            <translation>Settings</translation>
+        </message>
+        <message>
+            <source>Konto</source>
+            <translation>Account</translation>
+        </message>
+        <message>
+            <source>Profil, synchronizacja, odłączenie urządzenia</source>
+            <translation>Profile, contact sync and device unlinking</translation>
+        </message>
+        <message>
+            <source>Język, motyw, tekst i format czasu</source>
+            <translation>Language, theme, text and time format</translation>
+        </message>
+        <message>
+            <source>Działanie klawisza Enter</source>
+            <translation>Enter key behaviour</translation>
+        </message>
+        <message>
+            <source>Podgląd, alerty, uruchamianie po restarcie</source>
+            <translation>Previews, alerts and start on boot</translation>
+        </message>
+        <message>
+            <source>Miniatury, pamięć podręczna i diagnostyka</source>
+            <translation>Thumbnails, cache and diagnostics</translation>
+        </message>
+        <message>
+            <source>Zbieraj logi diagnostyczne</source>
+            <translation>Collect diagnostic logs</translation>
+        </message>
+        <message>
+            <source>Zapisuj logi interfejsu i usługi działającej w tle.</source>
+            <translation>Record logs from the app and its background service.</translation>
+        </message>
+        <message>
+            <source>Język aplikacji</source>
+            <translation>App language</translation>
+        </message>
+        <message>
+            <source>Zamknij i uruchom ponownie SignalBerry, aby zmienić język.</source>
+            <translation>Close and reopen SignalBerry to apply the language change.</translation>
+        </message>
+        <message>
+            <source>Motyw</source>
+            <translation>Theme</translation>
+        </message>
+        <message>
+            <source>Ciemny</source>
+            <translation>Dark</translation>
+        </message>
+        <message>
+            <source>Jasny</source>
+            <translation>Light</translation>
+        </message>
+        <message>
+            <source>Ciemne tło</source>
+            <translation>Dark background</translation>
+        </message>
+        <message>
+            <source>Czarne</source>
+            <translation>Black</translation>
+        </message>
+        <message>
+            <source>Szare</source>
+            <translation>Grey</translation>
+        </message>
+        <message>
+            <source>Rozmiar tekstu</source>
+            <translation>Text size</translation>
+        </message>
+        <message>
+            <source>Mały</source>
+            <translation>Small</translation>
+        </message>
+        <message>
+            <source>Normalny</source>
+            <translation>Normal</translation>
+        </message>
+        <message>
+            <source>Duży</source>
+            <translation>Large</translation>
+        </message>
+        <message>
+            <source>Interfejs</source>
+            <translation>Layout</translation>
+        </message>
+        <message>
+            <source>Kompaktowy</source>
+            <translation>Compact</translation>
+        </message>
+        <message>
+            <source>Format czasu</source>
+            <translation>Time format</translation>
+        </message>
+        <message>
+            <source>24 godziny</source>
+            <translation>24 hours</translation>
+        </message>
+        <message>
+            <source>12 godzin (AM/PM)</source>
+            <translation>12-hour (AM/PM)</translation>
+        </message>
+        <message>
+            <source>Enter wysyła wiadomość</source>
+            <translation>Enter sends message</translation>
+        </message>
+        <message>
+            <source>Po wyłączeniu Enter dodaje nowy wiersz. Wiadomość wyślesz przyciskiem Wyślij.</source>
+            <translation>When off, Enter starts a new line. Use the Send button to send the message.</translation>
+        </message>
+        <message>
+            <source>Podgląd wiadomości</source>
+            <translation>Message previews</translation>
+        </message>
+        <message>
+            <source>Pokaż treść w nowych powiadomieniach. Po wyłączeniu zobaczysz „Nowa wiadomość”.</source>
+            <translation>Show message text in new notifications. When off, notifications say “New message”.</translation>
+        </message>
+        <message>
+            <source>Alerty o wiadomościach</source>
+            <translation>Message alerts</translation>
+        </message>
+        <message>
+            <source>Steruje dźwiękiem i banerem. Rozmowy pozostają w zakładce SignalBerry w Hubie.</source>
+            <translation>Controls the sound and banner. Chats remain in the SignalBerry tab in the Hub.</translation>
+        </message>
+        <message>
+            <source>Uruchamiaj po restarcie</source>
+            <translation>Start on boot</translation>
+        </message>
+        <message>
+            <source>BlackBerry 10 spróbuje uruchomić usługę w tle co 6 minut.</source>
+            <translation>BlackBerry 10 will try to start the background service every six minutes.</translation>
+        </message>
+        <message>
+            <source>Automatycznie wczytuj miniatury</source>
+            <translation>Load thumbnails automatically</translation>
+        </message>
+        <message>
+            <source>Wczytuje podgląd zdjęć i filmów w otwartej rozmowie. Dotknięcie załącznika otwiera go na żądanie.</source>
+            <translation>Loads photo and video previews in the open chat. Tap an attachment to open it on demand.</translation>
+        </message>
+        <message>
+            <source>Wczytuj miniatury przez sieć komórkową</source>
+            <translation>Load thumbnails over mobile data</translation>
+        </message>
+        <message>
+            <source>Większe filmy pobierają się automatycznie tylko przez Wi-Fi. Dotknięcie załącznika pobiera go w każdej sieci.</source>
+            <translation>Larger videos download automatically over Wi-Fi only. Tap a video to download it on any network.</translation>
+        </message>
+        <message>
+            <source>Limit pamięci podręcznej multimediów</source>
+            <translation>Media cache limit</translation>
+        </message>
+        <message>
+            <source>Pamięć podręczna multimediów: %1 MiB</source>
+            <translation>Media cache: %1 MiB</translation>
+        </message>
+        <message>
+            <source>Wyczyść pamięć podręczną multimediów</source>
+            <translation>Clear media cache</translation>
+        </message>
+        <message>
+            <source>SignalBerry %1</source>
+            <translation>SignalBerry %1</translation>
+        </message>
+        <message>
+            <source>Klient Signal dla BlackBerry 10</source>
+            <translation>Signal client for BlackBerry 10</translation>
+        </message>
+        <message>
+            <source>Interfejs na podstawie HyperBerry, kod Signal z mautrix-signal.</source>
+            <translation>Interface based on HyperBerry. Signal code from mautrix-signal.</translation>
+        </message>
+    </context>
+    <context>
+        <name>VideoViewer</name>
+        <message>
+            <source>Zapisz film</source>
+            <translation>Save video</translation>
+        </message>
+        <message>
+            <source>Film nie uruchomił się w SignalBerry.</source>
+            <translation>Could not play the video in SignalBerry.</translation>
+        </message>
+        <message>
+            <source>Odtwarzacz systemowy</source>
+            <translation>System player</translation>
+        </message>
+        <message>
+            <source>Wstrzymaj</source>
+            <translation>Pause</translation>
+        </message>
+        <message>
+            <source>Odtwórz</source>
+            <translation>Play</translation>
+        </message>
+    </context>
+    <context>
+        <name>main</name>
+        <message>
+            <source>Profil</source>
+            <translation>Profile</translation>
+        </message>
+        <message>
+            <source>O aplikacji</source>
+            <translation>About</translation>
+        </message>
+        <message>
+            <source>BlackBerry nie otworzył filmu w odtwarzaczu systemowym.</source>
+            <translation>BlackBerry could not open the video in the system player.</translation>
+        </message>
+        <message>
+            <source>Rozmowa z powiadomienia jest niedostępna.</source>
+            <translation>The chat from this notification is unavailable.</translation>
+        </message>
+        <message>
+            <source>Przekazano wiadomość.</source>
+            <translation>Message forwarded.</translation>
+        </message>
+        <message>
+            <source>Poproszono o synchronizację kontaktów.</source>
+            <translation>Contact sync requested.</translation>
+        </message>
+        <message>
+            <source>Rozmowy</source>
+            <translation>Chats</translation>
+        </message>
+        <message>
+            <source>Łączenie…</source>
+            <translation>Connecting…</translation>
+        </message>
+        <message>
+            <source>Szukaj</source>
+            <translation>Search</translation>
+        </message>
+        <message>
+            <source>Nowa rozmowa</source>
+            <translation>New chat</translation>
+        </message>
+        <message>
+            <source>Synchronizuj kontakty</source>
+            <translation>Sync contacts</translation>
+        </message>
+        <message>
+            <source>Eksportuj logi</source>
+            <translation>Export logs</translation>
+        </message>
+        <message>
+            <source>Zapisano w Pobranych: %1</source>
+            <translation>Saved to Downloads: %1</translation>
+        </message>
+        <message>
+            <source>Nie udało się wyeksportować logów do Pobranych.</source>
+            <translation>Could not export logs to Downloads.</translation>
+        </message>
+        <message>
+            <source>Szukaj rozmowy</source>
+            <translation>Search chats</translation>
+        </message>
+        <message>
+            <source>Odbieram zaległe wiadomości…</source>
+            <translation>Receiving missed messages…</translation>
+        </message>
+        <message>
+            <source>Wczytuję rozmowy…</source>
+            <translation>Loading chats…</translation>
+        </message>
+        <message>
+            <source>Brak pasujących rozmów.</source>
+            <translation>No matching chats.</translation>
+        </message>
+        <message>
+            <source>Brak rozmów</source>
+            <translation>No chats</translation>
+        </message>
+    </context>
+    <context>
+        <name>Presentation</name>
+        <message>
+            <source>Załącznik</source>
+            <translation>Attachment</translation>
+        </message>
+        <message>
+            <source>Rozmowa</source>
+            <translation>Chat</translation>
+        </message>
+        <message>
+            <source>Ty: %1</source>
+            <translation>You: %1</translation>
+        </message>
+        <message>
+            <source>Dzisiaj</source>
+            <translation>Today</translation>
+        </message>
+        <message>
+            <source>Wczoraj</source>
+            <translation>Yesterday</translation>
+        </message>
+        <message>
+            <source>Odczytano</source>
+            <translation>Read</translation>
+        </message>
+        <message>
+            <source>Doręczono</source>
+            <translation>Delivered</translation>
+        </message>
+        <message>
+            <source>Wysłano</source>
+            <translation>Sent</translation>
+        </message>
+    </context>
+</TS>

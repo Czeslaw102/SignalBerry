@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/signalberry">
+        <file alias="signalberry_en.qm">../../build/ui/signalberry_en.qm</file>
+        <file>clock.png</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Run in a BB10 SDK environment with the go-qnx fork and the target Rust FFI.
+set -eu
+root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
+: "${SIGNAL_FFI_DIR:?Ustaw SIGNAL_FFI_DIR na katalog z libsignal_ffi.a dla BB10 ARMv7 softfp (libsignal v0.108.7)}"
+ffi=$(CDPATH='' cd "$SIGNAL_FFI_DIR" && pwd)
+test -s "$ffi/libsignal_ffi.a"
+export GOOS=qnx GOARCH=arm GOARM=7 CGO_ENABLED=1 GOTOOLCHAIN=local
+export CGO_CFLAGS="-O2 -Dstatic_assert=_Static_assert -Dalignof=_Alignof ${CGO_CFLAGS:-}"
+export CC=${CC:-bb10-clang}
+export CXX=${CXX:-bb10-clang++}
+goqnx=${GOQNX:-go}
+"$goqnx" tool dist list -broken | grep -qx qnx/arm || { echo 'Ten kompilator Go nie obsługuje qnx/arm.' >&2; exit 1; }
+mkdir -p "$root/build"
+cd "$root/engine"
+export CGO_LDFLAGS="-L$ffi ${CGO_LDFLAGS:-}"
+GOWORK="$root/engine/qnx.work" "$goqnx" build -buildvcs=false -trimpath -ldflags="-s -w" -o "$root/build/signalberryd" .
+readelf -l "$root/build/signalberryd" | grep 'ldqnx'

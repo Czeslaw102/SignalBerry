@@ -1,0 +1,14 @@
+--- a/src/unix/nto/mod.rs
++++ b/src/unix/nto/mod.rs
+@@ -99,8 +99,11 @@
+         pub st_nblocks: i32,
+         pub st_blksize: crate::blksize_t,
+         pub st_blocks: crate::blkcnt_t,
++        #[cfg(not(target_env = "nto65"))]
+         pub st_mtim: crate::timespec,
++        #[cfg(not(target_env = "nto65"))]
+         pub st_atim: crate::timespec,
++        #[cfg(not(target_env = "nto65"))]
+         pub st_ctim: crate::timespec,
+     }
+ 

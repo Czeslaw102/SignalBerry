@@ -1,0 +1,11 @@
+--- a/src/unix/nto/mod.rs
++++ b/src/unix/nto/mod.rs
+@@ -907,7 +907,7 @@
+ // - target_env = "nto71_iosock": QNX 7.1 with the optional new stack
+ // - target_env = "nto80": QNX 8.0
+ cfg_if! {
+-    if #[cfg(any(target_env = "nto70", target_env = "nto71"))] {
++    if #[cfg(any(target_env = "nto65", target_env = "nto70", target_env = "nto71"))] {
+         pub const SCM_CREDS: c_int = 0x04;
+         pub const IFF_NOTRAILERS: c_int = 0x00000020;
+         pub const AF_INET6: c_int = 24;

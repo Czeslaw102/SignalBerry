@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<qnx xmlns="http://www.qnx.com/schemas/application/1.0">
+    <id>org.signalberry.client</id>
+    <name>SignalBerry</name>
+    <versionNumber>0.4.38</versionNumber>
+    <buildId>1</buildId>
+    <description>Klient Signal dla BlackBerry 10.</description>
+    <author>SignalBerry</author>
+    <initialWindow><autoOrients>true</autoOrients><systemChrome>none</systemChrome></initialWindow>
+    <configuration name="Device-Release">
+        <platformArchitecture>armle-v7</platformArchitecture>
+        <asset path="../build/ui/emoji.rcc">assets/emoji.rcc</asset>
+        <asset entryPointId="SignalBerry" path="../build/ui/libsignalberry.so" entry="true" type="Qnx/Elf">libsignalberry.so</asset>
+        <asset entryPointId="SignalBerryService" path="../build/signalberryd" type="Qnx/Elf">signalberryd</asset>
+        <asset path="../build/video-thumbnailer" type="Qnx/Elf">video-thumbnailer</asset>
+        <asset path="../build/ui/signalberry-hub" type="Qnx/Elf">signalberry-hub</asset>
+    </configuration>
+    <entryPoint id="SignalBerry"><name>SignalBerry</name><entryPointType>Qnx/Cascades</entryPointType></entryPoint>
+    <entryPoint id="SignalBerryService">
+        <name>SignalBerry Service</name><entryPointType>Qnx/Elf</entryPointType>
+        <permission system="true">_sys_run_headless</permission>
+        <permission system="true">_sys_headless_nostop</permission>
+        <permission system="true">_sys_headless_xlarge</permission>
+        <permission system="true">_sys_access_pim_unified</permission>
+    </entryPoint>
+    <!-- Keep the service last for installers that flatten repeated manifest fields. -->
+    <invoke-target id="org.signalberry.client.chat">
+        <invoke-target-type>application</invoke-target-type><entry-point-id>SignalBerry</entry-point-id>
+        <icon><image>notification-chat.png</image></icon>
+        <filter><action>bb.action.OPEN</action><action>bb.action.VIEW</action><mime-type>application/vnd.signalberry.chat</mime-type><property var="uris" value="signalberry://,pim:,data://"/></filter>
+    </invoke-target>
+    <invoke-target id="org.signalberry.client.service">
+        <invoke-target-type>application.headless</invoke-target-type><entry-point-id>SignalBerryService</entry-point-id>
+        <filter><action>bb.action.system.TIMER_FIRED</action><mime-type>*</mime-type><property var="uris" value="data://local"/></filter>
+        <filter><action>org.signalberry.client.START</action><mime-type>*</mime-type><property var="uris" value="data://local"/></filter>
+        <filter><action>org.signalberry.client.MARKREAD</action><action>bb.action.DELETE</action><mime-type>application/vnd.signalberry.chat</mime-type><property var="uris" value="data://,pim:"/></filter>
+        <filter><action>bb.action.MARKPRIORREAD</action><mime-type>*</mime-type><property var="uris" value="data://,pim:"/></filter>
+    </invoke-target>
+    <asset path="assets">assets</asset>
+    <asset path="assets/images/icon-90.png">notification-chat.png</asset>
+    <asset path="assets/images/icon-90.png">icon-90.png</asset>
+    <asset path="assets/images/icon-144.png">icon-144.png</asset>
+    <asset path="assets/images/icon-90.png" public="true">hub_account.png</asset>
+    <asset path="assets/images/hub_unread.png" public="true">hub_unread.png</asset>
+    <asset path="assets/images/hub_read.png" public="true">hub_read.png</asset>
+    <asset path="assets/images/markread_action.png" public="true">markread_action.png</asset>
+    <icon><image>icon-90.png</image><image>icon-144.png</image></icon>
+    <permission system="true">run_native</permission><permission>access_internet</permission>
+    <permission>run_when_backgrounded</permission><permission>access_shared</permission>
+    <permission>post_notification</permission>
+    <env var="LD_LIBRARY_PATH" value="app/native/lib:/usr/lib/qt4/lib"/>
+    <env var="CASCADES_THEME" value="dark?primaryColor=0x1B437B&amp;primaryBase=0x5295F8"/>
+</qnx>

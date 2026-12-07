@@ -1,0 +1,17 @@
+diff --git a/boring-sys/build/main.rs b/boring-sys/build/main.rs
+index 98bd7808..d97c6bc8 100644
+--- a/boring-sys/build/main.rs
++++ b/boring-sys/build/main.rs
+@@ -749,8 +749,10 @@ fn emit_link_directives(config: &Config) {
+     if let Some(cpp_lib) = get_cpp_runtime_lib(config) {
+         println!("cargo:rustc-link-lib={cpp_lib}");
+     }
+-    println!("cargo:rustc-link-lib=static=crypto");
+-    println!("cargo:rustc-link-lib=static=ssl");
++    if config.target_env != "nto65" {
++        println!("cargo:rustc-link-lib=static=crypto");
++        println!("cargo:rustc-link-lib=static=ssl");
++    }
+ 
+     if config.target_os == "windows" {
+         // Rust 1.87.0 compat - https://github.com/rust-lang/rust/pull/138233

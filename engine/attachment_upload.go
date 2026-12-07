@@ -1,0 +1,237 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"strconv"
+
+	"go.mau.fi/mautrix-signal/pkg/signalmeow"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/web"
+	"google.golang.org/protobuf/proto"
+)
+
+// Leave room below a 100 MB request limit for Signal's size padding and authentication data.
+const maxUpload = 90 << 20
+
+type attachmentUploadForm struct {
+	CDN      uint32            `json:"cdn"`
+	Key      string            `json:"key"`
+	Headers  map[string]string `json:"headers"`
+	Location string            `json:"signedUploadLocation"`
+}
+
+type attachmentZeros struct{}
+
+func (attachmentZeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// Encode the same IV, AES-CBC ciphertext and HMAC as mautrix-signal's UploadAttachment.
+// Only the ciphertext is staged on disk, and the plaintext is read in bounded chunks.
+func encryptAttachment(ctx context.Context, dst io.Writer, src io.Reader, size int64, streaming bool) (*signalpb.AttachmentPointer, int64, error) {
+	if size < 0 || size > maxUpload {
+		return nil, 0, errors.New("Plik przekracza limit 90 MiB.")
+	}
+	keys := make([]byte, 64)
+	iv := make([]byte, aes.BlockSize)
+	if _, err := rand.Read(keys); err != nil {
+		return nil, 0, err
+	}
+	if _, err := rand.Read(iv); err != nil {
+		return nil, 0, err
+	}
+	block, err := aes.NewCipher(keys[:32])
+	if err != nil {
+		return nil, 0, err
+	}
+	// Signal brackets attachment sizes exponentially before applying PKCS#7.
+	padded := max(size, 541)
+	if size > 541 {
+		padded = max(size, int64(math.Floor(math.Pow(1.05, math.Ceil(math.Log(float64(size))/math.Log(1.05))))))
+	}
+	tail := aes.BlockSize - padded%aes.BlockSize
+	length := int64(len(iv)+sha256.Size) + padded + tail
+	stream := cipher.NewCBCEncrypter(block, iv)
+	mac := hmac.New(sha256.New, keys[32:])
+	digest := sha256.New()
+	writers := []io.Writer{dst, digest}
+	var incremental *attachmentPrefixMAC
+	if streaming {
+		incremental = newAttachmentPrefixMAC(keys[32:], length)
+		writers = append(writers, incremental)
+	}
+	withDigest := io.MultiWriter(writers...)
+	out := io.MultiWriter(withDigest, mac)
+	if _, err = out.Write(iv); err != nil {
+		return nil, 0, err
+	}
+
+	input := io.MultiReader(io.LimitReader(src, size),
+		io.LimitReader(attachmentZeros{}, padded-size),
+		bytes.NewReader(bytes.Repeat([]byte{byte(tail)}, int(tail))))
+	buf := make([]byte, 64<<10)
+	for remaining := padded + tail; remaining > 0; {
+		if err = ctx.Err(); err != nil {
+			return nil, 0, err
+		}
+		part := buf[:min(remaining, int64(len(buf)))]
+		if _, err = io.ReadFull(input, part); err != nil {
+			return nil, 0, fmt.Errorf("odczyt pliku podczas szyfrowania: %w", err)
+		}
+		stream.CryptBlocks(part, part)
+		if _, err = out.Write(part); err != nil {
+			return nil, 0, err
+		}
+		remaining -= int64(len(part))
+	}
+	if _, err = withDigest.Write(mac.Sum(nil)); err != nil {
+		return nil, 0, err
+	}
+	pointer := &signalpb.AttachmentPointer{
+		Key: keys, Digest: digest.Sum(nil), Size: proto.Uint32(uint32(size)),
+	}
+	if incremental != nil {
+		pointer.ChunkSize = proto.Uint32(uint32(incremental.chunk))
+		pointer.IncrementalMac = incremental.mac.Sum(incremental.checkpoints)
+	}
+	return pointer, length, nil
+}
+
+// Signal authenticates each prefix of the encrypted file through the next
+// chunk boundary, then the whole file including the final CBC HMAC.
+type attachmentPrefixMAC struct {
+	mac              hash.Hash
+	chunk, remaining int
+	checkpoints      []byte
+}
+
+func newAttachmentPrefixMAC(key []byte, ciphertextSize int64) *attachmentPrefixMAC {
+	const targetChunks = (8 << 10) / sha256.Size
+	chunk := int(max(64<<10, min(2<<20, (ciphertextSize+targetChunks-1)/targetChunks)))
+	return &attachmentPrefixMAC{mac: hmac.New(sha256.New, key), chunk: chunk, remaining: chunk}
+}
+
+func (m *attachmentPrefixMAC) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) != 0 {
+		written := min(len(p), m.remaining)
+		_, _ = m.mac.Write(p[:written])
+		p = p[written:]
+		m.remaining -= written
+		if m.remaining == 0 {
+			m.checkpoints = m.mac.Sum(m.checkpoints)
+			m.remaining = m.chunk
+		}
+	}
+	return n, nil
+}
+
+func uploadAttachment(ctx context.Context, cli *signalmeow.Client, directory string, src *os.File, size int64, streaming bool) (*signalpb.AttachmentPointer, error) {
+	staged, err := os.CreateTemp(directory, "upload-")
+	if err != nil {
+		return nil, errors.New("Nie można przygotować pliku do wysłania.")
+	}
+	defer staged.Close()
+	if os.Remove(staged.Name()) != nil {
+		defer os.Remove(staged.Name())
+	}
+	pointer, length, err := encryptAttachment(ctx, staged, src, size, streaming)
+	if err != nil {
+		return nil, fmt.Errorf("Nie udało się zaszyfrować pliku: %w", err)
+	}
+	response, err := cli.AuthedWS.SendRequest(ctx, http.MethodGet,
+		fmt.Sprintf("/v4/attachments/form/upload?uploadLength=%d", length), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("Nie udało się uzyskać adresu wysyłania z Signal: %w", err)
+	}
+	var form attachmentUploadForm
+	if err = web.DecodeWSResponseBody(ctx, &form, response); err != nil {
+		return nil, fmt.Errorf("Signal odrzucił przygotowanie załącznika: %w", err)
+	}
+	if form.Key == "" {
+		return nil, errors.New("Signal nie zwrócił danych do wysłania załącznika.")
+	}
+	username, password := cli.Store.BasicAuthCreds()
+	if err = sendEncryptedAttachment(ctx, form, staged, length, username, password); err != nil {
+		return nil, err
+	}
+	pointer.AttachmentIdentifier = &signalpb.AttachmentPointer_CdnKey{CdnKey: form.Key}
+	pointer.CdnNumber = proto.Uint32(form.CDN)
+	return pointer, nil
+}
+
+func sendEncryptedAttachment(ctx context.Context, form attachmentUploadForm, body io.ReaderAt, length int64, username, password string) error {
+	method, contentType, location := http.MethodPost, web.ContentTypeOffsetOctetStream, form.Location
+	if form.CDN != 3 {
+		if req, err := http.NewRequest(http.MethodPost, location, nil); err != nil || req.URL.Scheme != "https" || req.URL.Host == "" {
+			return errors.New("Signal zwrócił nieprawidłowy adres wysyłania.")
+		}
+		allocated, err := web.SendHTTPRequest(ctx, "", http.MethodPost, "", &web.HTTPReqOpt{
+			OverrideURL: location, ContentType: web.ContentTypeOctetStream, Headers: form.Headers,
+			Username: &username, Password: &password,
+		})
+		web.CloseBody(allocated)
+		if err != nil {
+			return errors.New("Nie udało się połączyć z serwerem załączników.")
+		}
+		if allocated.StatusCode < 200 || allocated.StatusCode >= 300 {
+			return fmt.Errorf("Serwer załączników odrzucił przygotowanie pliku (HTTP %d).", allocated.StatusCode)
+		}
+		target, err := allocated.Location()
+		if err != nil {
+			return errors.New("Serwer załączników nie zwrócił adresu wysyłania.")
+		}
+		method, contentType, location = http.MethodPut, web.ContentTypeOctetStream, target.String()
+	}
+
+	getBody := func() (io.ReadCloser, error) {
+		return io.NopCloser(io.NewSectionReader(body, 0, length)), nil
+	}
+	reader, _ := getBody()
+	req, err := http.NewRequestWithContext(ctx, method, location, reader)
+	if err != nil || req.URL.Scheme != "https" || req.URL.Host == "" {
+		return errors.New("Signal zwrócił nieprawidłowy adres wysyłania.")
+	}
+	req.ContentLength = length
+	req.GetBody = getBody
+	if form.CDN == 3 {
+		for key, value := range form.Headers {
+			req.Header.Set(key, value)
+		}
+		req.Header.Set("Tus-Resumable", "1.0.0")
+		req.Header.Set("Upload-Length", strconv.FormatInt(length, 10))
+		req.Header.Set("Upload-Metadata", "filename "+base64.StdEncoding.EncodeToString([]byte(form.Key)))
+	} else {
+		req.SetBasicAuth(username, password)
+	}
+	req.Header.Set("Content-Type", string(contentType))
+	req.Header.Set("User-Agent", web.UserAgent)
+	req.Header.Set("X-Signal-Agent", web.SignalAgent)
+	response, err := web.SignalUploadHTTPClient.Do(req)
+	web.CloseBody(response)
+	if err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("Przerwano wysyłanie pliku: %w", ctx.Err())
+		}
+		return errors.New("Połączenie z serwerem załączników zostało przerwane.")
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("Serwer załączników odrzucił plik (HTTP %d).", response.StatusCode)
+	}
+	return nil
+}

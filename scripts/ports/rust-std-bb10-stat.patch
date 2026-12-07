@@ -1,0 +1,49 @@
+--- a/library/std/src/os/nto/fs.rs
++++ b/library/std/src/os/nto/fs.rs
+@@ -66,22 +66,40 @@
+         self.as_inner().as_inner().st_size as u64
+     }
+     fn st_atime(&self) -> i64 {
+-        self.as_inner().as_inner().st_atim.tv_sec as i64
++        #[cfg(target_env = "nto65")]
++        { self.as_inner().as_inner().__old_st_atime as i64 }
++        #[cfg(not(target_env = "nto65"))]
++        { self.as_inner().as_inner().st_atim.tv_sec as i64 }
+     }
+     fn st_atime_nsec(&self) -> i64 {
+-        self.as_inner().as_inner().st_atim.tv_nsec as i64
++        #[cfg(target_env = "nto65")]
++        { 0 }
++        #[cfg(not(target_env = "nto65"))]
++        { self.as_inner().as_inner().st_atim.tv_nsec as i64 }
+     }
+     fn st_mtime(&self) -> i64 {
+-        self.as_inner().as_inner().st_mtim.tv_sec as i64
++        #[cfg(target_env = "nto65")]
++        { self.as_inner().as_inner().__old_st_mtime as i64 }
++        #[cfg(not(target_env = "nto65"))]
++        { self.as_inner().as_inner().st_mtim.tv_sec as i64 }
+     }
+     fn st_mtime_nsec(&self) -> i64 {
+-        self.as_inner().as_inner().st_mtim.tv_nsec as i64
++        #[cfg(target_env = "nto65")]
++        { 0 }
++        #[cfg(not(target_env = "nto65"))]
++        { self.as_inner().as_inner().st_mtim.tv_nsec as i64 }
+     }
+     fn st_ctime(&self) -> i64 {
+-        self.as_inner().as_inner().st_ctim.tv_sec as i64
++        #[cfg(target_env = "nto65")]
++        { self.as_inner().as_inner().__old_st_ctime as i64 }
++        #[cfg(not(target_env = "nto65"))]
++        { self.as_inner().as_inner().st_ctim.tv_sec as i64 }
+     }
+     fn st_ctime_nsec(&self) -> i64 {
+-        self.as_inner().as_inner().st_ctim.tv_nsec as i64
++        #[cfg(target_env = "nto65")]
++        { 0 }
++        #[cfg(not(target_env = "nto65"))]
++        { self.as_inner().as_inner().st_ctim.tv_nsec as i64 }
+     }
+     fn st_blksize(&self) -> u64 {
+         self.as_inner().as_inner().st_blksize as u64

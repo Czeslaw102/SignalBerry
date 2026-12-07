@@ -1,0 +1,20 @@
+--- a/string.h
++++ b/string.h
+@@ -64,7 +64,7 @@
+ 
+ #ifdef __cplusplus
+ # ifndef _Const_return
+-#  define _Const_return const
++#  define _Const_return
+ # endif
+ #else
+ # define _Const_return
+@@ -190,7 +190,7 @@
+ # include <string_chk.h>
+ #endif
+ 
+-#ifdef __cplusplus
++#if defined(__cplusplus) && !defined(__clang__)
+ extern "C++" {
+ _C_STD_BEGIN
+ inline void *memchr(void *_S, int _C, _CSTD size_t _N)

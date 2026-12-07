@@ -1,0 +1,5 @@
+go 1.26.0
+
+use .
+
+replace golang.org/x/sys => github.com/XIAZY/go-sys-qnx v0.0.0-20261016215730-6348336c2429
