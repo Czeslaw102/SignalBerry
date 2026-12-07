@@ -4,6 +4,18 @@ SignalBerry is an independent, native Signal linked-device client for BlackBerry
 
 Installation, QR linking, contact sync, text messages, attachments, and Hub integration have been exercised on physical BlackBerry hardware.
 
+# Screenshots
+
+![screen1](screenshots/IMG_20261207_022605.png)
+![screen2](screenshots/IMG_20261207_022615.png)
+![screen3](screenshots/IMG_20261207_022649.png)
+![screen4](screenshots/IMG_20261207_022718.png)
+![screen5](screenshots/IMG_20261207_022930.png)
+![screen6](screenshots/IMG_20261207_023219.png)
+![screen7](screenshots/IMG_20261207_023731.png)
+![screen8](screenshots/IMG_20261207_023735.png)
+![screen9](screenshots/IMG_20261207_024227.png)
+
 ## Features
 
 - **Link by QR code.** Add the BlackBerry under **Linked Devices** in the official Signal app on your primary phone. SignalBerry saves the linked session locally and reuses it when reopened.
