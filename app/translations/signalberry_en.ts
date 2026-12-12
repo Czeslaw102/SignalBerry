@@ -79,6 +79,42 @@
     <context>
         <name>Chat</name>
         <message>
+            <source>Brak przypiętych wiadomości.</source>
+            <translation>No pinned messages.</translation>
+        </message>
+        <message>
+            <source>Brak danych</source>
+            <translation>Unavailable</translation>
+        </message>
+        <message>
+            <source>Wiadomość nie jest już dostępna.</source>
+            <translation>The message is no longer available.</translation>
+        </message>
+        <message>
+            <source>Anuluję wysyłanie filmu…</source>
+            <translation>Cancelling video…</translation>
+        </message>
+        <message>
+            <source>Kompresja filmu · %1%</source>
+            <translation>Compressing video · %1%</translation>
+        </message>
+        <message>
+            <source>Menu rozmowy</source>
+            <translation>Chat menu</translation>
+        </message>
+        <message>
+            <source>Szukaj w rozmowie</source>
+            <translation>Search in chat</translation>
+        </message>
+        <message>
+            <source>Jak wysłać film?</source>
+            <translation>How do you want to send this video?</translation>
+        </message>
+        <message>
+            <source>Informacje o wiadomości</source>
+            <translation>Message info</translation>
+        </message>
+        <message>
             <source>24 godziny</source>
             <translation>24 hours</translation>
         </message>
@@ -151,6 +187,22 @@
             <translation>Preparing video thumbnail…</translation>
         </message>
         <message>
+            <source>Przygotowuję film do wysłania…</source>
+            <translation>Preparing video for upload…</translation>
+        </message>
+        <message>
+            <source>Kompresuję film…</source>
+            <translation>Compressing video…</translation>
+        </message>
+        <message>
+            <source>Wysyłanie filmu · %1 MB / %2 MB</source>
+            <translation>Uploading video · %1 MB / %2 MB</translation>
+        </message>
+        <message>
+            <source>Oryginał · %1 MB / %2 MB</source>
+            <translation>Original video · %1 MB / %2 MB</translation>
+        </message>
+        <message>
             <source>Zapisywanie edycji…</source>
             <translation>Saving changes…</translation>
         </message>
@@ -211,12 +263,76 @@
             <translation>Delete message</translation>
         </message>
         <message>
-            <source>Dołącz plik do 90 MiB</source>
-            <translation>Attach a file up to 90 MiB</translation>
+            <source>Dołącz plik</source>
+            <translation>Attach file</translation>
         </message>
         <message>
             <source>Zapisz załącznik</source>
             <translation>Save attachment</translation>
+        </message>
+        <message>
+            <source>Skompresuj film</source>
+            <translation>Compress video</translation>
+        </message>
+        <message>
+            <source>Wyślij bez kompresji</source>
+            <translation>Send without compression</translation>
+        </message>
+        <message>
+            <source>Pytaj za każdym razem</source>
+            <translation>Ask every time</translation>
+        </message>
+        <message>
+            <source>Zapamiętaj mój wybór</source>
+            <translation>Remember my choice</translation>
+        </message>
+        <message>
+            <source>Wyślij film</source>
+            <translation>Send video</translation>
+        </message>
+        <message>
+            <source>Wysłano</source>
+            <translation>Sent</translation>
+        </message>
+        <message>
+            <source>Odebrano</source>
+            <translation>Received</translation>
+        </message>
+        <message>
+            <source>Potwierdzenie doręczenia</source>
+            <translation>Delivery confirmation</translation>
+        </message>
+        <message>
+            <source>Potwierdzenie odczytu</source>
+            <translation>Read confirmation</translation>
+        </message>
+        <message>
+            <source>Kompresja</source>
+            <translation>Compression</translation>
+        </message>
+        <message>
+            <source>Jakość wysyłanych filmów</source>
+            <translation>Video send quality</translation>
+        </message>
+        <message>
+            <source>Standardowa</source>
+            <translation>Standard</translation>
+        </message>
+        <message>
+            <source>Wysoka</source>
+            <translation>High</translation>
+        </message>
+        <message>
+            <source>Kolejne filmy</source>
+            <translation>Future videos</translation>
+        </message>
+        <message>
+            <source>Czas przypięcia</source>
+            <translation>Pin duration</translation>
+        </message>
+        <message>
+            <source>Wybierz czas</source>
+            <translation>Choose a duration</translation>
         </message>
     </context>
     <context>
@@ -232,6 +348,10 @@
     </context>
     <context>
         <name>Composer</name>
+        <message>
+            <source>Menu rozmowy</source>
+            <translation>Chat menu</translation>
+        </message>
         <message>
             <source>Edycja wiadomości</source>
             <translation>Editing message</translation>
@@ -439,6 +559,10 @@
     <context>
         <name>MessageRow</name>
         <message>
+            <source>Informacje</source>
+            <translation>Info</translation>
+        </message>
+        <message>
             <source>Wysyłanie wiadomości</source>
             <translation>Sending message</translation>
         </message>
@@ -608,6 +732,26 @@
     <context>
         <name>Settings</name>
         <message>
+            <source>Pytaj za każdym razem</source>
+            <translation>Ask every time</translation>
+        </message>
+        <message>
+            <source>Zawsze kompresuj</source>
+            <translation>Always compress</translation>
+        </message>
+        <message>
+            <source>Zawsze wysyłaj oryginał</source>
+            <translation>Always send the original</translation>
+        </message>
+        <message>
+            <source>Kompresja filmu może potrwać kilka minut.</source>
+            <translation>Video compression may take several minutes.</translation>
+        </message>
+        <message>
+            <source>Wybierz kompresję lub oryginał przed wysłaniem filmu.</source>
+            <translation>Choose whether to compress or send the original each time you send a video.</translation>
+        </message>
+        <message>
             <source>Wygląd</source>
             <translation>Appearance</translation>
         </message>
@@ -652,8 +796,28 @@
             <translation>Previews, alerts and start on boot</translation>
         </message>
         <message>
-            <source>Miniatury, pamięć podręczna i diagnostyka</source>
-            <translation>Thumbnails, cache and diagnostics</translation>
+            <source>Filmy, miniatury, pamięć podręczna i diagnostyka</source>
+            <translation>Videos, thumbnails, cache and diagnostics</translation>
+        </message>
+        <message>
+            <source>Wysyłanie filmów</source>
+            <translation>Sending videos</translation>
+        </message>
+        <message>
+            <source>Pomija kompresję. Maksymalny rozmiar filmu to 90 MiB.</source>
+            <translation>Skips compression. Videos can be up to 90 MiB.</translation>
+        </message>
+        <message>
+            <source>Jakość wysyłanych filmów</source>
+            <translation>Video send quality</translation>
+        </message>
+        <message>
+            <source>Standardowa</source>
+            <translation>Standard</translation>
+        </message>
+        <message>
+            <source>Wysoka</source>
+            <translation>High</translation>
         </message>
         <message>
             <source>Zbieraj logi diagnostyczne</source>
@@ -850,6 +1014,10 @@
             <translation>Message forwarded.</translation>
         </message>
         <message>
+            <source>Wysłano film w oryginalnym rozmiarze.</source>
+            <translation>Video sent at its original size.</translation>
+        </message>
+        <message>
             <source>Poproszono o synchronizację kontaktów.</source>
             <translation>Contact sync requested.</translation>
         </message>
@@ -939,6 +1107,40 @@
         <message>
             <source>Wysłano</source>
             <translation>Sent</translation>
+        </message>
+    </context>
+    <context>
+        <name>ChatSearch</name>
+        <message>
+            <source>Szukaj w rozmowie</source>
+            <translation>Search in chat</translation>
+        </message>
+        <message>
+            <source>Starszy wynik</source>
+            <translation>Older result</translation>
+        </message>
+        <message>
+            <source>Nowszy wynik</source>
+            <translation>Newer result</translation>
+        </message>
+        <message>
+            <source>Zamknij wyszukiwanie</source>
+            <translation>Close search</translation>
+        </message>
+        <message>
+            <source>Szukam wiadomości…</source>
+            <translation>Searching messages…</translation>
+        </message>
+        <message>
+            <source>Brak pasujących wiadomości.</source>
+            <translation>No matching messages.</translation>
+        </message>
+    </context>
+    <context>
+        <name>AppDialog</name>
+        <message>
+            <source>Zamknij</source>
+            <translation>Close</translation>
         </message>
     </context>
 </TS>

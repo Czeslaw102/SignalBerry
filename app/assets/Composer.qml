@@ -1,5 +1,6 @@
 // Composer layout adapted from HyperBerry by Andrea Faggin (GPL-3.0).
 import bb.cascades 1.4
+import "Presentation.js" as Format
 
 Container {
     id: composer
@@ -7,6 +8,7 @@ Container {
     property string text: ""
     property alias editorFocused: draft.focused
     property string attachment
+    property bool attachmentBusy: false
     property variant emojiStyle
     property bool picking: false
     property bool editing: false
@@ -40,7 +42,8 @@ Container {
     signal toggleEmoji()
     signal draftChanged(string value)
     signal clearFile()
-    signal submit()
+    signal submit(bool openingEnter)
+    signal openMenu()
     horizontalAlignment: HorizontalAlignment.Fill
     background: Color.create(appSettings.colors.panel)
 
@@ -108,8 +111,8 @@ Container {
             keyListeners: KeyListener {
                 onKeyPressed: {
                     if (appSettings.enterSends && draft.focused && !event.shiftPressed && !event.ctrlPressed &&
-                            (event.key === 13 || event.key === 10 || event.keycap === 0xf00d) && composer.canSend)
-                        composer.submit()
+                            !event.altPressed && Format.isEnterKey(event) && composer.canSend)
+                        composer.submit(true)
                 }
             }
             autoSize.maxLineCount: 4
@@ -127,7 +130,7 @@ Container {
                 submitKeyFocusBehavior: SubmitKeyFocusBehavior.Keep
                 onSubmitted: {
                     if (appSettings.enterSends) {
-                        if (composer.canSend) composer.submit()
+                        if (composer.canSend) composer.submit(false)
                     } else if (!composer.sending) {
                         composer.insertText("\n")
                     }
@@ -138,7 +141,7 @@ Container {
             size: ui.du(appSettings.compact ? 8 : 9)
             title: qsTr("Dołącz plik")
             icon: "asset:///images/attach_action.png"
-            enabled: !composer.sending && !composer.editing
+            enabled: !composer.sending && !composer.editing && !composer.attachmentBusy
             focusPolicy: FocusPolicy.Key
             onTriggered: composer.pickFile()
         }
@@ -149,7 +152,14 @@ Container {
             focusPolicy: FocusPolicy.Key
             emphasized: true
             enabled: composer.canSend
-            onTriggered: composer.submit()
+            onTriggered: composer.submit(false)
+        }
+        IconAction {
+            size: ui.du(appSettings.compact ? 8 : 9)
+            title: qsTr("Menu rozmowy")
+            icon: "asset:///images/overflow_action.png"
+            focusPolicy: FocusPolicy.Key
+            onTriggered: composer.openMenu()
         }
     }
 }

@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"testing"
+	"time"
 
 	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
@@ -22,6 +24,28 @@ type attachmentTestTransport func(*http.Request) (*http.Response, error)
 
 func (f attachmentTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestVideoUploadTransportReceivesCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	original := web.SignalUploadHTTPClient
+	defer func() { web.SignalUploadHTTPClient = original }()
+	web.SignalUploadHTTPClient = &http.Client{Transport: attachmentTestTransport(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})}
+	form := attachmentUploadForm{CDN: 3, Location: "https://example.invalid/upload"}
+	data := bytes.NewReader([]byte("video"))
+	err := sendEncryptedAttachment(ctx, form, data, data.Size(), data.Size(), "", "", func(p uploadProgress) {
+		if p.Stage == "uploading" {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("upload cancellation: %v", err)
+	}
 }
 
 type limitedAttachmentReader struct{ io.Reader }
@@ -100,8 +124,15 @@ func TestLargeAttachmentUsesSignalFormatAndBothUploadPaths(t *testing.T) {
 		web.SignalHTTPClient = &http.Client{Transport: transport}
 		web.SignalUploadHTTPClient = web.SignalHTTPClient
 		form := attachmentUploadForm{CDN: cdn, Key: "test-key", Location: "https://example.invalid/create"}
-		if err := sendEncryptedAttachment(ctx, form, bytes.NewReader(ciphertext.Bytes()), length, "name", "password"); err != nil || !uploaded {
+		size := int64(len(plaintext))
+		var updates []uploadProgress
+		report := func(progress uploadProgress) { updates = append(updates, progress) }
+		if err := sendEncryptedAttachment(ctx, form, bytes.NewReader(ciphertext.Bytes()), length, size, "name", "password", report); err != nil || !uploaded {
 			t.Fatalf("CDN %d upload failed: %v", cdn, err)
+		}
+		if len(updates) < 2 || updates[0] != (uploadProgress{Stage: "uploading", Total: size}) ||
+			updates[len(updates)-1] != (uploadProgress{Stage: "uploading", Sent: size, Total: size}) {
+			t.Fatalf("CDN %d reported incorrect video progress: %+v", cdn, updates)
 		}
 	}
 	file, err := os.CreateTemp(t.TempDir(), "download-")

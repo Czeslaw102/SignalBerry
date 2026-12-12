@@ -1,6 +1,5 @@
 // Profile layout adapted from HyperBerry by Andrea Faggin (GPL-3.0).
 import bb.cascades 1.4
-import bb.system 1.2
 
 Page {
     id: profile
@@ -16,13 +15,13 @@ Page {
 
     titleBar: TitleBar { title: profile.own ? qsTr("Mój profil") : qsTr("Profil kontaktu") }
 
-    attachedObjects: SystemDialog {
+    attachedObjects: AppDialog {
         id: unlinkDialog
         title: qsTr("Odłączyć urządzenie?")
-        body: qsTr("SignalBerry przestanie odbierać wiadomości. Ponowne połączenie będzie wymagało zeskanowania kodu QR.")
-        confirmButton.label: qsTr("Odłącz")
-        cancelButton.label: qsTr("Anuluj")
-        onFinished: if (value === SystemUiResult.ConfirmButtonSelection && profile.navigator)
+        message: qsTr("SignalBerry przestanie odbierać wiadomości. Ponowne połączenie będzie wymagało zeskanowania kodu QR.")
+        confirmText: qsTr("Odłącz")
+        closeText: qsTr("Anuluj")
+        onConfirmed: if (profile.navigator && profile.navigator.top === profile)
             profile.navigator.unlinkDevice()
     }
 
@@ -99,7 +98,7 @@ Page {
                     horizontalAlignment: HorizontalAlignment.Fill
                     text: qsTr("Odłącz urządzenie")
                     enabled: !!profile.navigator && profile.navigator.online && !profile.navigator.unlinkId
-                    onClicked: unlinkDialog.show()
+                    onClicked: unlinkDialog.open()
                 }
                 Button {
                     visible: !profile.own

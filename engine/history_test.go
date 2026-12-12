@@ -236,3 +236,37 @@ func TestSendTimeUsesTheUIAction(t *testing.T) {
 		}
 	}
 }
+func TestChatSearchPagesAndJumpsWithinConversation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	a, err := openAccount(ctx, dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	for i := int64(1); i <= 125; i++ {
+		if _, err := a.recordAt("A", "P", "A", &signalpb.DataMessage{
+			Timestamp: proto.Uint64(uint64(i)), Body: proto.String("Żółta wiadomość"),
+		}, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.recordAt("A", "another", "A", &signalpb.DataMessage{
+		Timestamp: proto.Uint64(126), Body: proto.String("Żółta wiadomość"),
+	}, 126); err != nil {
+		t.Fatal(err)
+	}
+	first, err := a.searchMessages(ctx, "A", "P", " żÓŁTA ", 0)
+	if err != nil || len(first.IDs) != 100 || !first.More {
+		t.Fatalf("first results: %v, %v", first, err)
+	}
+	next, err := a.searchMessages(ctx, "A", "P", "żółta", first.IDs[99])
+	if err != nil || len(next.IDs) != 25 || next.More || next.IDs[0] == first.IDs[99] {
+		t.Fatalf("older results: %v, %v", next, err)
+	}
+	after := next.IDs[0]
+	window, err := a.historyWindow(ctx, "A", "P", "P", 0, 0, after)
+	if err != nil || len(window) != 36 || window[11].ID != after {
+		t.Fatalf("search jump: %d rows, %v", len(window), err)
+	}
+}

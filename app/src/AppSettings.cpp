@@ -37,6 +37,17 @@ bool AppSettings::enterSends() const { return m_file.value("enterSends", true).t
 bool AppSettings::collectLogs() const { return m_file.value("collectLogs", false).toBool(); }
 bool AppSettings::startAtBoot() const { return m_file.value("startAtBoot", false).toBool(); }
 
+QString AppSettings::videoCompression() const
+{
+    const QString value = m_file.value("videoSendChoice").toString();
+    return value == "compress" || value == "original" ? value : "ask";
+}
+
+QString AppSettings::videoQuality() const
+{
+    return m_file.value("videoQuality").toString() == "high" ? "high" : "standard";
+}
+
 int AppSettings::textScale() const
 {
     const int value = m_file.value("textScale", 100).toInt();
@@ -140,6 +151,22 @@ void AppSettings::setCollectLogs(bool value)
         Diagnostics::stop();
     }
     emit collectLogsChanged();
+}
+
+void AppSettings::setVideoCompression(const QString &value)
+{
+    if (value != "ask" && value != "compress" && value != "original") return;
+    if (value == videoCompression()) return;
+    save("videoSendChoice", value);
+    emit videoCompressionChanged();
+}
+
+void AppSettings::setVideoQuality(const QString &value)
+{
+    if (value != "standard" && value != "high") return;
+    if (value == videoQuality()) return;
+    save("videoQuality", value);
+    emit videoQualityChanged();
 }
 
 void AppSettings::setStartAtBoot(bool value)

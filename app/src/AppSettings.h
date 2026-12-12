@@ -19,6 +19,8 @@ class AppSettings : public QObject {
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY appearanceChanged)
     Q_PROPERTY(bool enterSends READ enterSends WRITE setEnterSends NOTIFY enterSendsChanged)
     Q_PROPERTY(bool collectLogs READ collectLogs WRITE setCollectLogs NOTIFY collectLogsChanged)
+    Q_PROPERTY(QString videoCompression READ videoCompression WRITE setVideoCompression NOTIFY videoCompressionChanged)
+    Q_PROPERTY(QString videoQuality READ videoQuality WRITE setVideoQuality NOTIFY videoQualityChanged)
     Q_PROPERTY(bool startAtBoot READ startAtBoot WRITE setStartAtBoot NOTIFY bootChanged)
     Q_PROPERTY(bool bootBusy READ bootBusy NOTIFY bootChanged)
     Q_PROPERTY(QString bootError READ bootError NOTIFY bootChanged)
@@ -36,6 +38,8 @@ public:
     QVariantMap colors() const;
     bool enterSends() const;
     bool collectLogs() const;
+    QString videoCompression() const;
+    QString videoQuality() const;
     bool startAtBoot() const;
     bool bootBusy() const { return m_bootBusy; }
     QString bootError() const { return m_bootError; }
@@ -48,6 +52,8 @@ public:
     void setTwelveHourClock(bool value);
     void setEnterSends(bool value);
     void setCollectLogs(bool value);
+    void setVideoCompression(const QString &value);
+    void setVideoQuality(const QString &value);
     void setStartAtBoot(bool value);
 
 signals:
@@ -56,6 +62,8 @@ signals:
     void clockChanged();
     void enterSendsChanged();
     void collectLogsChanged();
+    void videoCompressionChanged();
+    void videoQualityChanged();
     void bootChanged();
 
 private slots:

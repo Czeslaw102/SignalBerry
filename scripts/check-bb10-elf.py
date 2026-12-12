@@ -63,4 +63,5 @@ if __name__ == "__main__":
     check(repo / "build/signalberryd", runtime, search)
     check(repo / "build/ui/libsignalberry.so", runtime, search)
     check(repo / "build/ui/signalberry-hub", runtime, search)
+    check(repo / "build/ui/video-openmax", runtime, search)
     check(repo / "build/video-thumbnailer", runtime, search)

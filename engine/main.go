@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,27 +19,32 @@ import (
 )
 
 type command struct {
-	Op          string
-	Owner       string
-	Peer        string
-	Text        string
-	Path        string
-	Before      int64
-	Floor       int64
-	Message     int64
-	Through     int64
-	QueuedAt    int64
-	Token       string
-	Visible     bool
-	Read        []uint64
-	Attachment  int64
-	Key         string
-	Value       int
-	Automatic   bool
-	Remove      bool
-	Destination string
-	Poster      string
-	Language    language
+	Op               string
+	Owner            string
+	Peer             string
+	Text             string
+	Path             string
+	Before           int64
+	Floor            int64
+	Around           int64
+	Message          int64
+	Through          int64
+	QueuedAt         int64
+	Token            string
+	Visible          bool
+	Read             []uint64
+	Attachment       int64
+	Key              string
+	Value            int
+	Automatic        bool
+	Remove           bool
+	Destination      string
+	Poster           string
+	VideoCompression string
+	VideoQuality     string
+	Language         language
+	ReportProgress   bool
+	progress         func(uploadProgress)
 }
 
 func (r command) sendTime(now time.Time) uint64 {
@@ -50,8 +56,30 @@ func (r command) sendTime(now time.Time) uint64 {
 }
 
 type reply struct {
-	Data  any    `json:"data,omitempty"`
-	Error string `json:"error,omitempty"`
+	Data     any             `json:"data,omitempty"`
+	Error    string          `json:"error,omitempty"`
+	Progress *uploadProgress `json:"progress,omitempty"`
+}
+
+type uploadProgress struct {
+	Stage string `json:"stage"`
+	Sent  int64  `json:"sent"`
+	Total int64  `json:"total"`
+}
+
+func (r command) cancellableVideo() bool {
+	return r.Op == "send" && r.Path != "" && (r.VideoCompression == "compress" || r.VideoCompression == "original")
+}
+
+func waitForVideoCancel(conn net.Conn, cancel context.CancelFunc) {
+	// A request decoder may finish before the newline after the JSON arrives.
+	var message [1]byte
+	for {
+		if _, err := conn.Read(message[:]); err != nil || message[0] == '!' {
+			cancel()
+			return
+		}
+	}
 }
 
 // Headless and UI-launched processes can report different executable paths on BB10.
@@ -180,6 +208,9 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 			conn.SetDeadline(time.Now().Add(4 * time.Minute))
 			var req command
 			var res reply
+			writer := json.NewEncoder(conn)
+			var writeMu sync.Mutex
+			finished := false
 			if err := json.NewDecoder(io.LimitReader(conn, 128<<10)).Decode(&req); err != nil {
 				res.Error = req.Language.text("Nieprawidłowe polecenie.")
 			} else {
@@ -190,8 +221,28 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 				}
 				ctx, cancel := context.WithTimeout(ctx, timeout)
 				defer cancel()
+				if req.cancellableVideo() {
+					conn.SetReadDeadline(time.Time{})
+					go waitForVideoCancel(conn, cancel)
+				}
+				if req.Op == "send" && req.Path != "" && req.ReportProgress {
+					deadline := time.Now().Add(timeout + 10*time.Second)
+					req.progress = func(update uploadProgress) {
+						writeMu.Lock()
+						defer writeMu.Unlock()
+						if !finished {
+							conn.SetWriteDeadline(time.Now().Add(time.Second))
+							finished = writer.Encode(reply{Progress: &update}) != nil
+							conn.SetWriteDeadline(deadline)
+						}
+					}
+				}
 				data, err := a.handle(ctx, req)
 				if err != nil {
+					if req.cancellableVideo() && ctx.Err() == context.Canceled {
+						err = errors.New("Anulowano wysyłanie filmu.")
+						res.Data = map[string]bool{"cancelled": true}
+					}
 					switch req.Op {
 					case "link", "contacts", "history", "send", "photo", "avatar", "download", "edit", "deleteLocal", "deleteAll", "read", "sync":
 						diagnose(ctx, "local request failed op=%s error=%s", req.Op, diagnosticError(err))
@@ -201,7 +252,12 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 					res.Data = data
 				}
 			}
-			json.NewEncoder(conn).Encode(res)
+			writeMu.Lock()
+			if !finished {
+				finished = true
+				writer.Encode(res)
+			}
+			writeMu.Unlock()
 		}()
 	}
 }

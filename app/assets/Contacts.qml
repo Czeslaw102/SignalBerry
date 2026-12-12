@@ -1,5 +1,4 @@
 import bb.cascades 1.4
-import bb.system 1.2
 
 Page {
     id: page
@@ -7,13 +6,25 @@ Page {
     property variant forwardItem
     property string forwardPeer
     property variant recipient
+    function focusSearch() { search.requestFocus() }
 
-    attachedObjects: SystemDialog {
+    keyListeners: KeyListener {
+        onKeyPressed: {
+            var key = event.unicode
+            if (!search.focused && !event.ctrlPressed && event.keycap < 0xe000 && key && key >= " " && key !== "\u007f") {
+                search.text = search.query + key
+                search.requestFocus()
+                search.editor.cursorPosition = search.text.length
+            }
+        }
+    }
+
+    attachedObjects: AppDialog {
         id: confirm
         title: qsTr("Przekaż wiadomość")
-        confirmButton.label: qsTr("Przekaż")
-        cancelButton.label: qsTr("Anuluj")
-        onFinished: if (value === SystemUiResult.ConfirmButtonSelection && page.navigator.top === page)
+        confirmText: qsTr("Przekaż")
+        closeText: qsTr("Anuluj")
+        onConfirmed: if (page.navigator && page.navigator.top === page)
             page.navigator.forward(page.forwardItem, page.forwardPeer, page.recipient)
     }
 
@@ -56,8 +67,8 @@ Page {
                     if (!page.forwardItem) page.navigator.openChat(person, page)
                     else if (page.navigator.online && !page.navigator.forwardId) {
                         page.recipient = person
-                        confirm.body = qsTr("Przekazać wiadomość do %1?").arg(person.name)
-                        confirm.show()
+                        confirm.message = qsTr("Przekazać wiadomość do %1?").arg(person.name)
+                        confirm.open()
                     }
                 }
             }

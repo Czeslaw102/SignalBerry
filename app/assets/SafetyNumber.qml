@@ -1,5 +1,4 @@
 import bb.cascades 1.4
-import bb.system 1.2
 
 Page {
     id: page
@@ -52,14 +51,13 @@ Page {
         onTriggered: bridge.copyText(page.numberLine(0) + "\n" + page.numberLine(1) + "\n" + page.numberLine(2))
     }
 
-    attachedObjects: SystemDialog {
+    attachedObjects: AppDialog {
         id: confirmation
         property string operation
         property string token
-        confirmButton.label: qsTr("Potwierdź")
-        cancelButton.label: qsTr("Anuluj")
-        onFinished: if (value === SystemUiResult.ConfirmButtonSelection)
-            page.request(confirmation.operation, confirmation.token)
+        confirmText: qsTr("Potwierdź")
+        closeText: qsTr("Anuluj")
+        onConfirmed: page.request(confirmation.operation, confirmation.token)
     }
 
     Container {
@@ -141,8 +139,8 @@ Page {
                         confirmation.operation = "safetyVerify"
                         confirmation.token = page.safety.token
                         confirmation.title = qsTr("Potwierdź numer bezpieczeństwa")
-                        confirmation.body = qsTr("Czy cały numer jest zgodny z numerem wyświetlanym u kontaktu?")
-                        confirmation.show()
+                        confirmation.message = qsTr("Czy cały numer jest zgodny z numerem wyświetlanym u kontaktu?")
+                        confirmation.open()
                     }
                 }
                 Button {
@@ -154,8 +152,8 @@ Page {
                         confirmation.operation = "safetyClear"
                         confirmation.token = ""
                         confirmation.title = qsTr("Usunąć oznaczenie weryfikacji?")
-                        confirmation.body = qsTr("SignalBerry zezwoli na wysyłanie bez uprzedniego potwierdzenia klucza.")
-                        confirmation.show()
+                        confirmation.message = qsTr("SignalBerry zezwoli na wysyłanie bez uprzedniego potwierdzenia klucza.")
+                        confirmation.open()
                     }
                 }
                 Button {

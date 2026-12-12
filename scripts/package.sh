@@ -9,6 +9,7 @@ require_arm "$backend"
 require_arm "$root/build/ui/libsignalberry.so"
 require_arm "$root/build/video-thumbnailer"
 require_arm "$root/build/ui/signalberry-hub"
+require_arm "$root/build/ui/video-openmax"
 readelf -l "$backend" | grep -q 'ldqnx' || { echo 'Backend wymaga programu ładującego QNX.' >&2; exit 1; }
 catalog="$root/build/ui/signalberry_en.qm"
 if [ ! -s "$catalog" ] || [ "$root/app/translations/signalberry_en.ts" -nt "$catalog" ]; then
@@ -50,7 +51,7 @@ trap 'rm -rf "$stage"' EXIT
 stage_bar="$stage/signalberry.bar"
 
 bundle_gnu=0
-if readelf -d "$backend" | grep -Fq '[libstdc++.so.6]'; then
+if readelf -d "$backend" "$root/build/video-thumbnailer" | grep -Fq '[libstdc++.so.6]'; then
     bundle_gnu=1
     require_arm "$root/build/runtime/libstdc++.so.6"
     require_arm "$root/build/runtime/libgcc_s.so.1"

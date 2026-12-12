@@ -15,7 +15,6 @@
 #include <QImageReader>
 #include <QLocalSocket>
 #include <QRegExp>
-#include <QTextBoundaryFinder>
 #include <QTimer>
 
 using namespace bb::system;
@@ -159,42 +158,15 @@ void Bridge::copyText(const QString &text) {
     clipboard.insert("text/plain", text.toUtf8());
 }
 
-QString Bridge::messageDisplayText(const QString &text, int wrapRunLength, bool hardWrap) const {
-    if (text.size() < wrapRunLength || wrapRunLength < 2)
-        return text;
-
-    // The normal-size Cascades label can clip unbroken runs even with soft
-    // breaks. Put explicit breaks in those runs for display at that size.
-    QTextBoundaryFinder lines(QTextBoundaryFinder::Line, text);
-    QTextBoundaryFinder graphemes;
-    QString display;
-    int copied = 0;
-    for (int start = 0, end = lines.toNextBoundary(); end >= 0; start = end, end = lines.toNextBoundary()) {
-        if (end - start < wrapRunLength)
-            continue;
-        if (!graphemes.isValid())
-            graphemes = QTextBoundaryFinder(QTextBoundaryFinder::Grapheme, text);
-        graphemes.setPosition(start);
-        int nextWrap = hardWrap ? start + wrapRunLength : start;
-        for (int pos = graphemes.toNextBoundary(); pos > start && pos < end; pos = graphemes.toNextBoundary()) {
-            if (pos < nextWrap)
-                continue;
-            const QChar before = text.at(pos - 1);
-            const QChar after = text.at(pos);
-            // Qt 4 predates emoji joiner sequences. Keep their joiners intact.
-            if (before.isSpace() || after.isSpace() || before.category() == QChar::Other_Format ||
-                after.category() == QChar::Other_Format)
-                continue;
-            display.append(text.midRef(copied, pos - copied));
-            display.append(hardWrap ? QChar('\n') : QChar(0x200b));
-            copied = pos;
-            if (hardWrap)
-                nextWrap = pos + wrapRunLength;
-        }
+QString Bridge::messageDisplayText(const QString &text, int footerCells) const {
+    // Adapted from HyperBerry's MessageCard. Braille blanks take space in the
+    // label, letting Cascades wrap the footer reservation as a single run.
+    QString display = text;
+    display.remove(QChar(0x20e3));
+    if (footerCells > 0) {
+        display.append(text.section('\n', -1).isRightToLeft() ? QChar('\n') : QChar(' '));
+        display.append(QString(footerCells, QChar(0x2800)));
     }
-    if (copied == 0)
-        return text;
-    display.append(text.midRef(copied));
     return display;
 }
 
@@ -261,9 +233,28 @@ QString Bridge::request(const QString &operation, QVariantMap args) {
 QVariantMap Bridge::queueMessage(const QVariantMap &args) {
     qint64 queuedAt = 0;
     QVariantMap message;
-    message["id"] = queueRequest("send", args, &queuedAt);
+    QVariantMap request = args;
+    request["reportProgress"] = true;
+    message["id"] = queueRequest("send", request, &queuedAt);
     message["sent"] = queuedAt;
     return message;
+}
+
+bool Bridge::cancelVideo(const QString &id) {
+    const QList<QLocalSocket*> sockets = findChildren<QLocalSocket*>();
+    foreach (QLocalSocket *socket, sockets) {
+        if (socket->property("id").toString() != id || socket->property("done").toBool())
+            continue;
+        const QVariantMap args = socket->property("args").toMap();
+        if (args.value("videoCompression").toString().isEmpty() || socket->state() != QLocalSocket::ConnectedState)
+            return false;
+        if (socket->write("!", 1) != 1)
+            return false;
+        socket->setProperty("videoCancelRequested", true);
+        socket->flush();
+        return true;
+    }
+    return false;
 }
 
 QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 *queuedAt) {
@@ -300,6 +291,7 @@ QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 
     if (args.contains("message")) args["message"] = args["message"].toLongLong();
     if (args.contains("through")) args["through"] = args["through"].toLongLong();
     if (args.contains("floor")) args["floor"] = args["floor"].toLongLong();
+    if (args.contains("around")) args["around"] = args["around"].toLongLong();
     if (args.contains("read")) {
         QVariantList stamps = args["read"].toList();
         for (int i = 0; i < stamps.size(); ++i) stamps[i] = stamps[i].toLongLong();
@@ -337,35 +329,49 @@ void Bridge::connected() {
 
 void Bridge::received() {
     QLocalSocket *s = qobject_cast<QLocalSocket*>(sender());
-    if (!s->canReadLine()) return;
-    bb::data::JsonDataAccess json;
-    const QVariantMap res = json.loadFromBuffer(s->readLine()).toMap();
-    const QVariant data = res.value("data");
-    QString error = json.hasError() ? tr("Błąd odpowiedzi usługi.") : res.value("error").toString();
-    if (s->property("op") == "status" && error.isEmpty()) {
-        const QVariantMap status = data.toMap();
-        const QString state = status.value("state").toString();
-        if (state.isEmpty()) {
-            error = tr("Usługa SignalBerry zwróciła niepełny stan.");
-        } else {
-            const int pid = status.value("pid").toInt();
-            if (ipcFailureLogged || lastBackendState != state || backendPid != pid) {
-                backendPid = pid;
-                const QString knownState = state == "online" || state == "offline" || state == "unlinked" ||
-                    state == "linking" || state == "starting" ? state : QString("other");
-                Diagnostics::event(QString("local service state=%1 backend_pid=%2").arg(knownState).arg(backendPid));
-                lastBackendState = state;
-                ipcFailureLogged = false;
+    while (!s->property("done").toBool() && s->canReadLine()) {
+        bb::data::JsonDataAccess json;
+        const QVariantMap res = json.loadFromBuffer(s->readLine()).toMap();
+        if (!json.hasError() && res.contains("progress")) {
+            const QVariantMap progress = res.value("progress").toMap();
+            const QString stage = progress.value("stage").toString();
+            if (stage != s->property("uploadStage").toString()) {
+                s->setProperty("uploadStage", stage);
+                if (stage == "preparing" || stage == "compressing" || stage == "uploadingOriginal" || stage == "uploading") {
+                    Diagnostics::event(QString("ui video send stage=%1 bytes=%2")
+                        .arg(stage).arg(progress.value("total").toLongLong()));
+                }
             }
-            launchWindow.invalidate();
-            launchFailure.clear();
-            workerFailure.clear();
-            workerTried = false;
+            emit uploadProgress(s->property("id").toString(), progress);
+            continue;
         }
+        const QVariant data = res.value("data");
+        QString error = json.hasError() ? tr("Błąd odpowiedzi usługi.") : res.value("error").toString();
+        if (s->property("op") == "status" && error.isEmpty()) {
+            const QVariantMap status = data.toMap();
+            const QString state = status.value("state").toString();
+            if (state.isEmpty()) {
+                error = tr("Usługa SignalBerry zwróciła niepełny stan.");
+            } else {
+                const int pid = status.value("pid").toInt();
+                if (ipcFailureLogged || lastBackendState != state || backendPid != pid) {
+                    backendPid = pid;
+                    const QString knownState = state == "online" || state == "offline" || state == "unlinked" ||
+                        state == "linking" || state == "starting" ? state : QString("other");
+                    Diagnostics::event(QString("local service state=%1 backend_pid=%2").arg(knownState).arg(backendPid));
+                    lastBackendState = state;
+                    ipcFailureLogged = false;
+                }
+                launchWindow.invalidate();
+                launchFailure.clear();
+                workerFailure.clear();
+                workerTried = false;
+            }
+        }
+        if (!error.isEmpty())
+            reportIPCFailure(s, json.hasError() ? "invalid_response" : "error_response");
+        finish(s, data, error);
     }
-    if (!error.isEmpty())
-        reportIPCFailure(s, json.hasError() ? "invalid_response" : "error_response");
-    finish(s, data, error);
 }
 
 void Bridge::finish(QObject *obj, const QVariant &data, const QString &error) {
@@ -387,14 +393,20 @@ void Bridge::finish(QObject *obj, const QVariant &data, const QString &error) {
         flushDrafts();
         emit draftSent(owner, peer);
     }
-    emit result(id, op, data, error);
+    QVariant reply = data;
+    if (!error.isEmpty() && obj->property("videoCancelRequested").toBool()) {
+        QVariantMap cancelled = data.toMap();
+        cancelled["cancelled"] = true;
+        reply = cancelled;
+    }
+    emit result(id, op, reply, error);
     obj->deleteLater();
 }
 
 void Bridge::ended() {
     QLocalSocket *s = qobject_cast<QLocalSocket*>(sender());
+    if (s->canReadLine()) received();
     if (s->property("done").toBool()) return;
-    if (s->canReadLine()) { received(); return; }
     reportIPCFailure(s, QString("socket_error_%1").arg(int(s->error())));
     if (s->property("op") == "status") launch();
     finish(s, QVariant(), unavailable());

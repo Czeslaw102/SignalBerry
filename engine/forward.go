@@ -90,5 +90,5 @@ func (a *account) forwardAttachment(ctx context.Context, cli *signalmeow.Client,
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return a.uploadMedia(ctx, cli, f, size, p)
+	return a.uploadMedia(ctx, snapshotAttachmentConnection(cli), f, size, p, nil)
 }

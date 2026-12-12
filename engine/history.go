@@ -293,14 +293,23 @@ func (a *account) history(ctx context.Context, owner, peer string, before int64)
 }
 
 func (a *account) historyRange(ctx context.Context, owner, peer, receiptPeer string, before, floor int64) ([]message, error) {
-	if before < 0 || floor < 0 {
+	return a.historyWindow(ctx, owner, peer, receiptPeer, before, floor, 0)
+}
+
+func (a *account) historyWindow(ctx context.Context, owner, peer, receiptPeer string, before, floor, around int64) ([]message, error) {
+	if before < 0 || floor < 0 || around < 0 {
 		return nil, errors.New("Nieprawidłowa strona.")
 	}
-	rows, err := a.db.QueryContext(ctx, `WITH page AS (
+	rows, err := a.db.QueryContext(ctx, `WITH nearby AS (
+		SELECT received,id FROM live_message WHERE owner=?1 AND peer=?2 AND ?6>0
+		AND (received,id)>=(SELECT received,id FROM live_message WHERE owner=?1 AND peer=?2 AND id=?6)
+		ORDER BY received,id LIMIT 12
+	), page AS (
 		SELECT m.*,coalesce((SELECT max(e.sent) FROM message_edit e WHERE e.message=m.id),m.sent) AS version
 		FROM live_message m WHERE m.owner=?1 AND m.peer=?2
 		AND (?3=0 OR (m.received,m.id)<(coalesce((SELECT received FROM message WHERE owner=?1 AND peer=?2 AND id=?3),0),?3))
 		AND (?4=0 OR (m.received,m.id)>=(coalesce((SELECT received FROM message WHERE owner=?1 AND peer=?2 AND id=?4),0),?4))
+		AND (?6=0 OR (m.received,m.id)<=(SELECT received,id FROM nearby ORDER BY received DESC,id DESC LIMIT 1))
 		ORDER BY m.received DESC,m.id DESC LIMIT CASE WHEN ?4>0 THEN -1 ELSE 50 END
 	)
 	SELECT m.id,m.sender=m.owner,m.sent,
@@ -317,7 +326,7 @@ func (a *account) historyRange(ctx context.Context, owner, peer, receiptPeer str
 	LEFT JOIN outgoing_receipt o ON m.sender=m.owner AND o.owner=m.owner AND o.recipient=?5 AND o.sent=m.version
 	LEFT JOIN incoming_read r ON m.sender<>m.owner AND r.owner=m.owner AND r.sender=m.sender AND r.sent=m.version
 	LEFT JOIN message_quote q ON q.message=m.id
-	LEFT JOIN attachment f ON f.message=m.id ORDER BY m.received DESC,m.id DESC,f.id`, owner, peer, before, floor, receiptPeer)
+	LEFT JOIN attachment f ON f.message=m.id ORDER BY m.received DESC,m.id DESC,f.id`, owner, peer, before, floor, receiptPeer, around)
 	if err != nil {
 		return nil, err
 	}
@@ -364,6 +373,67 @@ func (a *account) historyRange(ctx context.Context, owner, peer, receiptPeer str
 				}
 			}
 			last.Files = append(last.Files, file)
+		}
+	}
+	return out, rows.Err()
+}
+
+type messageTimes struct {
+	Own       bool  `json:"own"`
+	Sent      int64 `json:"sent"`
+	Received  int64 `json:"received"`
+	Delivered int64 `json:"delivered"`
+	Read      int64 `json:"read"`
+}
+
+func (a *account) messageInfo(ctx context.Context, owner, peer, recipient string, id int64) (messageTimes, error) {
+	var result messageTimes
+	err := a.db.QueryRowContext(ctx, `SELECT m.sender=m.owner,m.sent,
+		CASE WHEN m.sender<>m.owner THEN m.received ELSE 0 END,
+		coalesce(d.at,0),coalesce(r.at,0)
+		FROM live_message m
+		LEFT JOIN outgoing_receipt_time d ON m.sender=m.owner AND d.owner=m.owner AND d.recipient=?4 AND d.sent=m.sent AND d.stage=?5
+		LEFT JOIN outgoing_receipt_time r ON m.sender=m.owner AND r.owner=m.owner AND r.recipient=?4 AND r.sent=m.sent AND r.stage=?6
+		WHERE m.owner=?1 AND m.peer=?2 AND m.id=?3`, owner, peer, id, recipient, deliveryDelivered, deliveryRead).
+		Scan(&result.Own, &result.Sent, &result.Received, &result.Delivered, &result.Read)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errors.New("Wiadomość nie jest już dostępna.")
+	}
+	return result, err
+}
+
+const searchPageSize = 100
+
+type messageSearchPage struct {
+	IDs  []int64 `json:"ids"`
+	More bool    `json:"more"`
+}
+
+func (a *account) searchMessages(ctx context.Context, owner, peer, query string, before int64) (messageSearchPage, error) {
+	out := messageSearchPage{IDs: []int64{}}
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" || before < 0 || len(query) > 12<<10 {
+		return out, nil
+	}
+	rows, err := a.db.QueryContext(ctx, `SELECT id,body FROM live_message WHERE owner=?1 AND peer=?2
+		AND (?3=0 OR (received,id)<(SELECT received,id FROM message WHERE owner=?1 AND peer=?2 AND id=?3))
+		ORDER BY received DESC,id DESC`, owner, peer, before)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var body string
+		if err = rows.Scan(&id, &body); err != nil {
+			return out, err
+		}
+		if strings.Contains(strings.ToLower(body), query) {
+			if len(out.IDs) == searchPageSize {
+				out.More = true
+				break
+			}
+			out.IDs = append(out.IDs, id)
 		}
 	}
 	return out, rows.Err()

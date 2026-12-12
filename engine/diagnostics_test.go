@@ -64,3 +64,34 @@ func TestDiagnosticsFollowPersistedToggle(t *testing.T) {
 		t.Fatalf("re-enabled logging failed to append: %q", after)
 	}
 }
+
+func TestDiagnosticsFallBackWhenSharedLogCannotBeWritten(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, "signalberry")
+	shared := filepath.Join(home, "shared")
+	blocked := filepath.Join(shared, "downloads", "SignalBerry", serviceLogName)
+	// A directory at the log path simulates an unusable file even when tests run as root.
+	for _, path := range []string{data, blocked} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := filepath.Join(home, "signalberry-settings.ini")
+	if err := os.WriteFile(settings, []byte("[General]\ncollectLogs=true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	diagnostics := &serviceDiagnostics{dataDir: data, shared: shared}
+	t.Cleanup(diagnostics.close)
+	diagnostics.write("first private event")
+	diagnostics.write("second private event")
+	path := filepath.Join(data, privateDiagnosticsFolder, serviceLogName)
+	contents, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(contents), " first private event\n") ||
+		!strings.HasSuffix(string(contents), " second private event\n") {
+		t.Fatalf("private log did not capture both events: %q, %v", contents, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("incorrect private log permissions: %v, %v", info, err)
+	}
+}

@@ -59,7 +59,7 @@ Page {
                     {section:"appearance", title:page.titleFor("appearance"), description:qsTr("Język, motyw, tekst i format czasu")},
                     {section:"chats", title:page.titleFor("chats"), description:qsTr("Działanie klawisza Enter")},
                     {section:"notifications", title:page.titleFor("notifications"), description:qsTr("Podgląd, alerty, uruchamianie po restarcie")},
-                    {section:"storage", title:page.titleFor("storage"), description:qsTr("Miniatury, pamięć podręczna i diagnostyka")}
+                    {section:"storage", title:page.titleFor("storage"), description:qsTr("Filmy, miniatury, pamięć podręczna i diagnostyka")}
                 ])
             }
         }
@@ -185,6 +185,35 @@ Page {
                 Container {
                     visible: page.settingsSection === "storage"
                     horizontalAlignment: HorizontalAlignment.Fill
+                    DropDown {
+                        title: qsTr("Wysyłanie filmów")
+                        options: [
+                            Option { text: qsTr("Pytaj za każdym razem"); value: "ask"; selected: appSettings.videoCompression === "ask" },
+                            Option { text: qsTr("Zawsze kompresuj"); value: "compress"; selected: appSettings.videoCompression === "compress" },
+                            Option { text: qsTr("Zawsze wysyłaj oryginał"); value: "original"; selected: appSettings.videoCompression === "original" }
+                        ]
+                        onSelectedIndexChanged: if (page.ready && page.settingsSection === "storage" && selectedOption)
+                            appSettings.videoCompression = selectedOption.value
+                    }
+                    Label {
+                        multiline: true
+                        textStyle.color: Color.create(appSettings.colors.muted)
+                        text: appSettings.videoCompression === "original"
+                            ? qsTr("Pomija kompresję. Maksymalny rozmiar filmu to 90 MiB.")
+                            : appSettings.videoCompression === "compress"
+                            ? qsTr("Kompresja filmu może potrwać kilka minut.")
+                            : qsTr("Wybierz kompresję lub oryginał przed wysłaniem filmu.")
+                    }
+                    DropDown {
+                        visible: appSettings.videoCompression !== "original"
+                        title: qsTr("Jakość wysyłanych filmów")
+                        options: [
+                            Option { text: qsTr("Standardowa"); value: "standard"; selected: appSettings.videoQuality === "standard" },
+                            Option { text: qsTr("Wysoka"); value: "high"; selected: appSettings.videoQuality === "high" }
+                        ]
+                        onSelectedIndexChanged: if (page.ready && page.settingsSection === "storage" && selectedOption)
+                            appSettings.videoQuality = selectedOption.value
+                    }
                     SettingsToggle {
                         title: qsTr("Zbieraj logi diagnostyczne")
                         description: qsTr("Zapisuj logi interfejsu i usługi działającej w tle.")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -13,10 +14,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
-	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -107,25 +110,212 @@ func isFastStartMP4(src io.ReaderAt, size int64) bool {
 	return false
 }
 
-func (a *account) fastStartCopy(ctx context.Context, source string) (*os.File, int64) {
+var videoCrashRecord = regexp.MustCompile(`^fatal time_unix=[0-9]+ pid=[0-9]+ tid=[0-9]+ signal=[0-9]+( code=[0-9]+ address=0x[0-9a-f]{8,16})?( pc=0x[0-9a-f]{8,16} lr=0x[0-9a-f]{8,16} sp=0x[0-9a-f]{8,16} fp=0x[0-9a-f]{8,16})?$`)
+var videoTraceRecord = regexp.MustCompile(`^video-trace [a-z][a-z-]*( [a-z][a-z0-9_]*=([a-zA-Z0-9.,_-]+|[0-9]+/[0-9]+))+$`)
+
+func videoPreparationTrace(trace io.ReaderAt, report func(string)) (stage, crash string) {
+	stage = "start"
+	data, _ := io.ReadAll(io.NewSectionReader(trace, 0, 32<<10))
+	for _, line := range strings.Split(string(data), "\n") {
+		switch line {
+		case "invalid-compression-budget", "compression-entry", "open-video", "read-track", "remux-mp4", "configure-compression",
+			"open-video-decoder", "open-video-encoder", "configure-video-audio", "open-mp4-output",
+			"compress-frames", "slow-compression", "write-mp4":
+			stage = line
+		default:
+			if videoCrashRecord.MatchString(line) {
+				crash = line
+			} else if len(line) <= 512 && videoTraceRecord.MatchString(line) {
+				report(line)
+			}
+		}
+	}
+	return stage, crash
+}
+
+func (a *account) prepareMP4(ctx context.Context, source, mode string, limit int64, plan videoCompressionPlan) (_ *os.File, _ int64, crashed bool) {
 	out, err := os.CreateTemp(a.dir, ".video-send-*.mp4")
 	if err != nil {
-		return nil, 0
+		diagnose(ctx, "video preparation mode=%s failed to create temporary output error=%s", mode, diagnosticError(err))
+		return nil, 0, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
-	err = exec.CommandContext(ctx, nativeProgram(a.dir, "video-thumbnailer"),
-		"--mp4", source, out.Name()).Run()
+	program := "video-thumbnailer"
+	if mode == "--compress-openmax" {
+		program = "video-openmax"
+	}
+	cmd := exec.CommandContext(ctx, nativeProgram(a.dir, program), mode, source, out.Name())
+	if mode != "--mp4" {
+		cmd.Env = append(cmd.Environ(), "SIGNALBERRY_VIDEO_QUALITY="+plan.quality,
+			"SIGNALBERRY_VIDEO_LIMIT_BYTES="+strconv.FormatInt(limit, 10))
+	}
+	budgetMS := int64(0)
+	if deadline, ok := ctx.Deadline(); plan.automatic && ok {
+		budgetMS = max(1, time.Until(deadline).Milliseconds())
+		cmd.Args = append(cmd.Args, strconv.FormatInt(budgetMS, 10))
+	}
+	var trace *os.File
+	if uiSetting(a.dir, "collectLogs") == "true" {
+		if file, traceErr := os.CreateTemp(a.dir, ".video-trace-*"); traceErr == nil {
+			trace = file
+			defer os.Remove(trace.Name())
+			defer trace.Close()
+			cmd.Stderr = trace
+			cmd.Env = append(cmd.Environ(), "SIGNALBERRY_VIDEO_TRACE=1")
+		} else {
+			diagnose(ctx, "video preparation mode=%s trace_unavailable=%s", mode, diagnosticError(traceErr))
+		}
+	}
+	start := time.Now()
+	diagnose(ctx, "video preparation mode=%s attempt=%d budget_ms=%d limit_bytes=%d", mode, start.UnixNano(), budgetMS, limit)
+	err = runVideoPreparation(cmd, plan.progress)
+	elapsed := time.Since(start).Milliseconds()
 	stat, statErr := out.Stat()
-	if err == nil && statErr == nil && stat.Size() <= maxUpload && isFastStartMP4(out, stat.Size()) {
-		return out, stat.Size()
+	outputBytes := int64(-1)
+	if statErr == nil {
+		outputBytes = stat.Size()
+	}
+	stage, crash := "start", ""
+	if trace != nil {
+		stage, crash = videoPreparationTrace(trace, func(line string) {
+			diagnose(ctx, "video preparation mode=%s attempt=%d %s", mode, start.UnixNano(), line)
+		})
+	}
+	diagnose(ctx, "video preparation mode=%s attempt=%d last_stage=%s elapsed_ms=%d output_bytes=%d", mode, start.UnixNano(), stage, elapsed, outputBytes)
+	if err != nil {
+		if crash != "" {
+			diagnose(ctx, "video preparation mode=%s stage=%s %s", mode, stage, crash)
+		}
+		var exitErr *exec.ExitError
+		if ctx.Err() != nil {
+			diagnose(ctx, "video preparation mode=%s stage=%s error=%s", mode, stage, diagnosticError(ctx.Err()))
+		} else if errors.As(err, &exitErr) {
+			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				diagnose(ctx, "video preparation mode=%s stage=%s signal=%d", mode, stage, status.Signal())
+				switch status.Signal() {
+				case syscall.SIGSEGV, syscall.SIGABRT, syscall.SIGBUS, syscall.SIGILL, syscall.SIGFPE:
+					crashed = true
+				}
+			} else {
+				diagnose(ctx, "video preparation mode=%s stage=%s exit=%d", mode, stage, exitErr.ExitCode())
+			}
+		} else {
+			diagnose(ctx, "video preparation mode=%s stage=%s error=%s", mode, stage, diagnosticError(err))
+		}
+	} else if statErr != nil {
+		diagnose(ctx, "video preparation mode=%s rejected reason=stat-output error=%s", mode, diagnosticError(statErr))
+	} else if outputBytes > limit {
+		diagnose(ctx, "video preparation mode=%s rejected reason=output-too-large output_bytes=%d limit_bytes=%d", mode, outputBytes, limit)
+	} else if !isFastStartMP4(out, outputBytes) {
+		diagnose(ctx, "video preparation mode=%s rejected reason=invalid-fast-start output_bytes=%d", mode, outputBytes)
+	} else {
+		diagnose(ctx, "video preparation mode=%s accepted output_bytes=%d elapsed_ms=%d", mode, outputBytes, elapsed)
+		return out, outputBytes, false
 	}
 	out.Close()
 	os.Remove(out.Name())
-	return nil, 0
+	return nil, 0, crashed
 }
 
-func (a *account) uploadMedia(ctx context.Context, cli *signalmeow.Client, file *os.File, size int64, meta *signalpb.AttachmentPointer) (*signalpb.AttachmentPointer, error) {
+type videoCompressionPlan struct {
+	timeout   time.Duration
+	automatic bool
+	quality   string
+	progress  func(uploadProgress)
+}
+
+func runVideoPreparation(cmd *exec.Cmd, report func(uploadProgress)) error {
+	if report == nil {
+		return cmd.Run()
+	}
+	cmd.Env = append(cmd.Environ(), "SIGNALBERRY_VIDEO_PROGRESS=1")
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	scanner := bufio.NewScanner(output)
+	for scanner.Scan() {
+		var done, total int64
+		if n, err := fmt.Sscanf(scanner.Text(), "%d %d", &done, &total); err == nil && n == 2 && done >= 0 && total > 0 {
+			report(uploadProgress{Stage: "compressing", Sent: min(done, total), Total: total})
+		}
+	}
+	return cmd.Wait()
+}
+
+func planVideoCompression(size int64, preference string) videoCompressionPlan {
+	if size < 8<<20 || preference == "original" {
+		return videoCompressionPlan{}
+	}
+	if size > maxUpload || preference == "compress" {
+		// An oversized original cannot be uploaded if compression stops early.
+		return videoCompressionPlan{timeout: 6 * time.Minute}
+	}
+	// Full-rate clips feed up to twice as many frames to the encoder as the
+	// previous 15 fps limit. Bound the total wait before falling back.
+	seconds := min(110, max(10, size/600000))
+	return videoCompressionPlan{timeout: time.Duration(seconds) * time.Second, automatic: true}
+}
+
+func (a *account) compressVideo(ctx context.Context, source string, size int64, plan videoCompressionPlan) (*os.File, int64) {
+	if plan.automatic {
+		if !a.videoDecode.TryLock() {
+			diagnose(ctx, "video compression skipped decoder_busy=true")
+			return nil, 0
+		}
+	} else {
+		a.videoDecode.Lock()
+	}
+	defer a.videoDecode.Unlock()
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, plan.timeout)
+	defer cancel()
+	if plan.quality != "standard" && plan.quality != "high" {
+		plan.quality = "standard"
+		if uiSetting(a.dir, "videoQuality") == "high" {
+			plan.quality = "high"
+		}
+	}
+	diagnose(ctx, "video compression begin original_bytes=%d automatic=%t timeout_ms=%d quality=%s", size, plan.automatic, plan.timeout.Milliseconds(), plan.quality)
+	limit := min(maxUpload, size-size/10)
+	mode := "--compress-openmax"
+	file, compressed, _ := a.prepareMP4(ctx, source, mode, limit, plan)
+	if file == nil && ctx.Err() == nil {
+		mode = "--compress"
+		diagnose(ctx, "video compression retry mode=%s", mode)
+		if plan.progress != nil {
+			plan.progress(uploadProgress{Stage: "compressing"})
+		}
+		var crashed bool
+		file, compressed, crashed = a.prepareMP4(ctx, source, mode, limit, plan)
+		if crashed && ctx.Err() == nil {
+			mode = "--compress-mpeg4"
+			diagnose(ctx, "video compression retry mode=%s", mode)
+			if plan.progress != nil {
+				plan.progress(uploadProgress{Stage: "compressing"})
+			}
+			file, compressed, _ = a.prepareMP4(ctx, source, mode, limit, plan)
+		}
+	}
+	elapsed := time.Since(start).Milliseconds()
+	if file != nil {
+		diagnose(ctx, "video compression mode=%s original_bytes=%d compressed_bytes=%d elapsed_ms=%d", mode, size, compressed, elapsed)
+	} else {
+		diagnose(ctx, "video compression original_bytes=%d no_smaller_copy=true elapsed_ms=%d", size, elapsed)
+	}
+	return file, compressed
+}
+
+func useMP4Name(meta *signalpb.AttachmentPointer) {
+	meta.ContentType = proto.String("video/mp4")
+	stem := strings.TrimSuffix(fileName(meta), filepath.Ext(fileName(meta)))
+	meta.FileName = proto.String(stem + ".mp4")
+}
+
+func (a *account) uploadMedia(ctx context.Context, connection attachmentConnection, file *os.File, size int64, meta *signalpb.AttachmentPointer, progress func(uploadProgress)) (*signalpb.AttachmentPointer, error) {
 	fastStart := false
 	video := videoExtension(meta, meta.GetFileName()) != ""
 	posterSource := ""
@@ -145,21 +335,24 @@ func (a *account) uploadMedia(ctx context.Context, cli *signalmeow.Client, file 
 		switch meta.GetContentType() {
 		case "video/mp4", "video/x-m4v", "video/quicktime", "video/3gpp", "video/3gpp2":
 			if !fastStart {
-				if ready, readySize := a.fastStartCopy(ctx, file.Name()); ready != nil {
+				remuxCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+				ready, readySize, _ := a.prepareMP4(remuxCtx, file.Name(), "--mp4", maxUpload, videoCompressionPlan{})
+				cancel()
+				if ready != nil {
 					defer os.Remove(ready.Name())
 					defer ready.Close()
 					file, size, fastStart = ready, readySize, true
-					meta.ContentType = proto.String("video/mp4")
-					stem := strings.TrimSuffix(fileName(meta), filepath.Ext(fileName(meta)))
-					meta.FileName = proto.String(stem + ".mp4")
+					useMP4Name(meta)
 				}
 			}
 		}
 
 		posterSource = a.prepareVideoPoster(ctx, meta, source, file.Name())
+		diagnose(ctx, "video upload starting bytes=%d width=%d height=%d faststart=%t remuxed=%t",
+			size, meta.GetWidth(), meta.GetHeight(), fastStart, source != file.Name())
 	}
 
-	p, err := uploadAttachment(ctx, cli, a.dir, file, size, fastStart)
+	p, err := uploadAttachment(ctx, connection, a.dir, file, size, fastStart, progress)
 	if err != nil {
 		return nil, err
 	}

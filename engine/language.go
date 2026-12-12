@@ -39,12 +39,14 @@ var englishPrefixes = [][2]string{
 }
 
 var englishText = map[string]string{
-	"Awatar ma nieobsługiwany rozmiar.":                                "The avatar size is unsupported.",
-	"BlackBerry nie ma trasy sieciowej do serwera Signal.":             "BlackBerry cannot reach the Signal server.",
-	"BlackBerry odmówił dostępu usługi SignalBerry do sieci.":          "BlackBerry denied the SignalBerry service access to the network.",
-	"Brak połączenia z Signalem.":                                      "No connection to Signal.",
-	"Cytowana wiadomość jest niedostępna.":                             "The quoted message is unavailable.",
-	"DNS telefonu nie może odnaleźć serwera Signal (chat.signal.org).": "The phone's DNS cannot find the Signal server (chat.signal.org).",
+	"Anulowano wysyłanie filmu.": "Video sending cancelled.",
+	"Nie udało się przygotować mniejszego filmu. Możesz wysłać go bez kompresji.": "Could not prepare a smaller video. You can send it without compression.",
+	"Awatar ma nieobsługiwany rozmiar.":                                           "The avatar size is unsupported.",
+	"BlackBerry nie ma trasy sieciowej do serwera Signal.":                        "BlackBerry cannot reach the Signal server.",
+	"BlackBerry odmówił dostępu usługi SignalBerry do sieci.":                     "BlackBerry denied the SignalBerry service access to the network.",
+	"Brak połączenia z Signalem.":                                                 "No connection to Signal.",
+	"Cytowana wiadomość jest niedostępna.":                                        "The quoted message is unavailable.",
+	"DNS telefonu nie może odnaleźć serwera Signal (chat.signal.org).":            "The phone's DNS cannot find the Signal server (chat.signal.org).",
 	"Film":                   "Video",
 	"Film jest niedostępny.": "The video is unavailable.",
 	"Film nie znajduje się w pamięci podręcznej.":                                                                   "The video is not in the cache.",
@@ -72,6 +74,7 @@ var englishText = map[string]string{
 	"Odłączono to urządzenie od konta Signal.":                                         "This device was unlinked from the Signal account.",
 	"Parowanie trwa lub konto jest już połączone.":                                     "Linking is in progress or this device is already linked.",
 	"Plik przekracza limit 90 MiB.":                                                    "The file exceeds the 90 MiB limit.",
+	"Film nadal przekracza limit wysyłki 90 MiB.":                                      "The video still exceeds the 90 MiB upload limit.",
 	"Podgląd tego załącznika jest niedostępny.":                                        "A preview is unavailable for this attachment.",
 	"Połącz się z Signalem, aby pobrać film.":                                          "Connect to Signal to download the video.",
 	"Połącz się z Signalem, aby pobrać zdjęcie.":                                       "Connect to Signal to download the photo.",

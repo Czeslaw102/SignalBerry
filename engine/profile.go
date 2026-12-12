@@ -64,11 +64,16 @@ func (a *account) unlinkDevice(cli *signalmeow.Client, req unlinkRequest) bool {
 		req.result <- errors.New("Można odłączyć tylko urządzenie dodatkowe.")
 		return false
 	}
-	if !a.transfer.TryLock() {
+	if !a.videoSend.TryLock() {
 		req.result <- errors.New("Trwa inna operacja. Spróbuj za chwilę.")
 		return false
 	}
-	defer a.transfer.Unlock()
+	defer a.videoSend.Unlock()
+	if !a.transfer.TryAcquire(1) {
+		req.result <- errors.New("Trwa inna operacja. Spróbuj za chwilę.")
+		return false
+	}
+	defer a.transfer.Release(1)
 	a.reads.send.Lock()
 	defer a.reads.send.Unlock()
 	if err := req.ctx.Err(); err != nil {

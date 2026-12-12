@@ -20,6 +20,8 @@ NavigationPane {
     property string syncId
     property string forwardId
     property variant outgoing: []
+    property variant videoUploads: ({})
+    property bool videoSending: outgoing.some(function(item) { return item.pending && item.video })
     property string notifiedOwner
     property string notifiedPeer
     property string notice
@@ -122,6 +124,7 @@ NavigationPane {
         if (!page) return
         page.navigator = nav
         pushPage(page, "contacts")
+        page.focusSearch()
     }
 
     function openChat(person, picker) {
@@ -160,6 +163,7 @@ NavigationPane {
         page.forwardItem = item
         page.forwardPeer = chatPage.peer
         pushPage(page, "forward")
+        page.focusSearch()
     }
 
     function forward(item, source, destination) {
@@ -173,6 +177,7 @@ NavigationPane {
         outgoing = outgoing.concat([{
             request: message.id, peer: request.peer, own: true, queued: true, pending: true,
             sent: Number(message.sent), text: request.text, path: request.path, quoted: quoted,
+            video: request.videoCompression === "compress" || request.videoCompression === "original",
             quote: quoted ? {own: quoted.own, text: quoted.original || quoted.name} : null
         }])
     }
@@ -184,7 +189,18 @@ NavigationPane {
         if (remaining.length !== outgoing.length) outgoing = remaining
     }
 
+    function uploadProgress(id, update) {
+        if (outgoing.some(function(item) { return item.request === id && item.pending }))
+            videoUploads = Format.withEntry(videoUploads, id, update)
+    }
+
     function sendResult(id, data, error) {
+        var originalVideo = videoUploads[id] && videoUploads[id].stage === "uploadingOriginal"
+        if (videoUploads[id]) {
+            var uploads = Format.withEntry(videoUploads, id, null)
+            delete uploads[id]
+            videoUploads = uploads
+        }
         for (var i = 0; i < outgoing.length; ++i) {
             var item = outgoing[i]
             if (item.request !== id) continue
@@ -195,8 +211,10 @@ NavigationPane {
                 if (data > 0) next[i].sent = Number(data)
             }
             outgoing = next
-            if (activeChat && activeChat.peer === item.peer) activeChat.sentMessage(item, error)
+            if (activeChat && activeChat.peer === item.peer)
+                activeChat.sentMessage(item, error, !!(error && data && data.cancelled))
             if (error) showNotice(error)
+            else if (originalVideo) showNotice(qsTr("Wysłano film w oryginalnym rozmiarze."))
             break
         }
     }
@@ -376,6 +394,7 @@ NavigationPane {
             if (ownerChanged) {
                 people = []
                 outgoing = []
+                videoUploads = ({})
                 contactsId = ""
                 refreshContacts = false
                 retryContacts = false
@@ -476,6 +495,7 @@ NavigationPane {
 
     onCreationCompleted: {
         bridge.result.connect(nav.result)
+        bridge.uploadProgress.connect(nav.uploadProgress)
         bridge.notificationOpened.connect(nav.queueNotification)
         bridge.draftSent.connect(nav.draftWasSent)
         bridge.systemVideoError.connect(nav.showSystemVideoError)
@@ -491,6 +511,7 @@ NavigationPane {
     onPushTransitionEnded: {
         bridge.tracePage("pushed", page || null, count())
         if (page && page.startPlayback && top === page) page.startPlayback()
+        if (page && page.focusSearch && top === page) page.focusSearch()
     }
     onPopTransitionEnded: {
         bridge.tracePage("popped", page || null, count())

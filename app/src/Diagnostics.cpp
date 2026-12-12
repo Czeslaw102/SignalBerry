@@ -264,6 +264,13 @@ QString Diagnostics::exportLogs() {
             !copyLog(report, fallback.filePath("ui.log"), "ui.private.log", privateMode, copied))
             return QString();
     }
+    const QDir serviceFallback(QDir::homePath() + "/signalberry/diagnostics");
+    const QFileInfo serviceFallbackInfo(serviceFallback.absolutePath());
+    if (serviceFallbackInfo.isDir() && !serviceFallbackInfo.isSymLink()) {
+        if (!copyLog(report, serviceFallback.filePath("service.previous.log"), "service.private.previous.log", privateMode, copied) ||
+            !copyLog(report, serviceFallback.filePath("service.log"), "service.private.log", privateMode, copied))
+            return QString();
+    }
     if (!copied || !report.flush() || ::fchmod(report.handle(), logMode) != 0)
         return QString();
     report.setAutoRemove(false);

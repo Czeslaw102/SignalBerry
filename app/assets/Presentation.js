@@ -1,5 +1,9 @@
 .pragma library
 
+function isEnterKey(event) {
+    return event.key === 13 || event.key === 10 || event.keycap === 0xf00d || event.keycap === 0xf08d
+}
+
 function initials(name) {
     var parts = String(name || "").trim().split(/\s+/)
     if (parts[0].charAt(0) === "+" || !parts[0]) return "#"
@@ -86,14 +90,20 @@ function withOutgoing(messages, outgoing) {
 function timeline(messages, now) {
     var rows = []
     var lastDay
-    for (var i = messages.length - 1; i >= 0; --i) {
+    var header
+    var dateGroups = {}
+    // The view lays out from bottom to top, including each message's pieces.
+    for (var i = 0; i < messages.length; ++i) {
         var message = messages[i]
         var shownAt = message.displayAt || message.sent
         var date = new Date(shownAt)
         var messageKey = message.own ? "outgoing:" + message.sent : message.id
         if (!lastDay || !sameDay(lastDay, date)) {
-            var dateKey = date.getFullYear() + "/" + date.getMonth() + "/" + date.getDate()
-            rows.push({ key:"day:" + dateKey + ":" + messageKey, day:dayLabel(shownAt, now) })
+            if (header) rows.push(header)
+            var dateKey = "day:" + date.getFullYear() + "/" + date.getMonth() + "/" + date.getDate()
+            var group = dateGroups[dateKey] || 0
+            dateGroups[dateKey] = group + 1
+            header = {key:dateKey + ":" + group, day:dayLabel(shownAt, now)}
             lastDay = date
         }
         var files = message.files || []
@@ -105,7 +115,7 @@ function timeline(messages, now) {
             var fileKey = message.own ? messageKey + ":" + j : files[j].id
             pieces.push({ key:"file:" + fileKey, file:files[j].id, name:files[j].name, photo:files[j].photo || "", video:files[j].video || "", ratio:files[j].ratio || 0 })
         }
-        for (var k = 0; k < pieces.length; ++k) {
+        for (var k = pieces.length - 1; k >= 0; --k) {
             pieces[k].own = message.own
             pieces[k].quote = k === 0 && message.quote ? message.quote : null
             pieces[k].reactions = k === pieces.length - 1 ? message.reactions || [] : []
@@ -125,7 +135,66 @@ function timeline(messages, now) {
             rows.push(pieces[k])
         }
     }
+    if (header) rows.push(header)
     return rows
+}
+
+function sameTimelineRow(current, incoming) {
+    var oldQuote = current.quote
+    var newQuote = incoming.quote
+    return current.body === incoming.body && current.name === incoming.name &&
+        current.day === incoming.day && current.timeAt === incoming.timeAt &&
+        current.photo === incoming.photo && current.video === incoming.video &&
+        current.ratio === incoming.ratio && current.edited === incoming.edited &&
+        current.message === incoming.message && current.file === incoming.file &&
+        current.own === incoming.own && current.sent === incoming.sent &&
+        current.pending === incoming.pending && current.queuedFile === incoming.queuedFile &&
+        current.original === incoming.original && current.delivery === incoming.delivery &&
+        current.myReaction === incoming.myReaction && current.reactionLabel === incoming.reactionLabel &&
+        ((!oldQuote && !newQuote) || (oldQuote && newQuote &&
+         oldQuote.own === newQuote.own && oldQuote.text === newQuote.text))
+}
+
+// Adapted from HyperBerry's keyed message model. Remove stale rows, insert
+// new rows in batches, and update existing cards in place.
+function updateTimeline(model, next) {
+    var wanted = {}
+    for (var i = 0; i < next.length; ++i) wanted[next[i].key] = true
+
+    var kept = []
+    var previous = {}
+    for (var old = model.size() - 1; old >= 0; --old) {
+        var row = model.value(old)
+        if (wanted[row.key]) {
+            kept.push(row.key)
+            previous[row.key] = row
+        } else {
+            model.removeAt(old)
+        }
+    }
+    kept.reverse()
+
+    var cursor = 0
+    for (var index = 0; index < next.length;) {
+        var incoming = next[index]
+        if (!previous[incoming.key]) {
+            var end = index + 1
+            while (end < next.length && !previous[next[end].key]) ++end
+            var added = next.slice(index, end)
+            if (index === model.size()) model.append(added)
+            else model.insert(index, added)
+            index = end
+            continue
+        }
+        if (kept[cursor] !== incoming.key) {
+            var from = kept.indexOf(incoming.key, cursor + 1)
+            model.move(index + from - cursor, index)
+            kept.splice(cursor, 0, kept.splice(from, 1)[0])
+        }
+        if (!sameTimelineRow(previous[incoming.key], incoming)) model.replace(index, incoming)
+        ++cursor
+        ++index
+    }
 }
 
 function excerpt(text) {

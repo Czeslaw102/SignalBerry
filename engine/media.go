@@ -42,6 +42,32 @@ func (a *account) sharedPath(path string, existing bool) (string, error) {
 	}
 	return target, nil
 }
+
+func (a *account) openOutgoingAttachment(path string) (*os.File, int64, string, error) {
+	path, err := a.sharedPath(path, true)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, "", err
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		if err == nil {
+			err = errors.New("Wybierz zwykły plik z pamięci telefonu.")
+		}
+		return nil, 0, "", err
+	}
+	ct, err := localAttachmentType(f, filepath.Base(path))
+	if err != nil {
+		f.Close()
+		return nil, 0, "", err
+	}
+	return f, st.Size(), ct, nil
+}
+
 func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsignalgo.ServiceID, r command) (uint64, error) {
 	stamp := r.sendTime(time.Now())
 	if strings.TrimSpace(r.Text) == "" && r.Path == "" {
@@ -50,7 +76,20 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 	if len(r.Text) > 12<<10 {
 		return 0, errors.New("Tekst jest za długi (maks. 12 KiB).")
 	}
+	video := r.cancellableVideo()
+	if video {
+		if err := a.transfer.Acquire(ctx, 1); err != nil {
+			return 0, err
+		}
+	}
 	target, err := a.sendDestination(ctx, cli, r.Owner, peer)
+	var connection attachmentConnection
+	if err == nil && r.Path != "" {
+		connection = snapshotAttachmentConnection(cli)
+	}
+	if video {
+		a.transfer.Release(1)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -65,37 +104,98 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 		m.Body = proto.String(r.Text)
 	}
 	if r.Path != "" {
-		path, err := a.sharedPath(r.Path, true)
-		if err != nil {
-			return 0, err
-		}
-		f, err := os.Open(path)
+		f, size, ct, err := a.openOutgoingAttachment(r.Path)
 		if err != nil {
 			return 0, err
 		}
 		defer f.Close()
-		st, err := f.Stat()
-		if err != nil {
-			return 0, err
+		name := filepath.Base(f.Name())
+		meta := &signalpb.AttachmentPointer{
+			FileName: proto.String(name), ContentType: proto.String(ct), Thumbnail: decodeUIPoster(r.Poster),
 		}
-		if !st.Mode().IsRegular() {
-			return 0, errors.New("Wybierz zwykły plik z pamięci telefonu.")
+		var progress func(uploadProgress)
+		if videoExtension(meta, name) != "" {
+			progress = r.progress
+			if progress != nil {
+				progress(uploadProgress{Stage: "preparing"})
+			}
+			preference := r.VideoCompression
+			if !r.cancellableVideo() {
+				preference = uiSetting(a.dir, "videoCompression")
+			}
+			if preference != "original" && preference != "compress" {
+				preference = "auto"
+			}
+			plan := planVideoCompression(size, preference)
+			if r.VideoCompression == "compress" && size > 0 && size <= maxUpload {
+				plan = planVideoCompression(max(size, 8<<20), "auto")
+			}
+			plan.quality = r.VideoQuality
+			plan.progress = progress
+			diagnose(ctx, "video selected original_bytes=%d preference=%s timeout_ms=%d estimate=%t",
+				size, preference, plan.timeout.Milliseconds(), plan.automatic)
+			if plan.timeout > 0 {
+				if progress != nil {
+					progress(uploadProgress{Stage: "compressing"})
+				}
+				if compressed, compressedSize := a.compressVideo(ctx, f.Name(), size, plan); compressed != nil {
+					defer os.Remove(compressed.Name())
+					defer compressed.Close()
+					f, size = compressed, compressedSize
+					useMP4Name(meta)
+				} else {
+					if err := ctx.Err(); err != nil {
+						return 0, err
+					}
+					if r.VideoCompression == "compress" && size <= maxUpload {
+						return 0, errors.New("Nie udało się przygotować mniejszego filmu. Możesz wysłać go bez kompresji.")
+					}
+					diagnose(ctx, "video selected source=original reason=no-accepted-compression bytes=%d uploadable=%t", size, size <= maxUpload)
+					if progress != nil {
+						progress = func(update uploadProgress) {
+							if update.Stage == "uploading" {
+								update.Stage = "uploadingOriginal"
+							}
+							r.progress(update)
+						}
+					}
+				}
+				if progress != nil {
+					progress(uploadProgress{Stage: "preparing"})
+				}
+			} else {
+				reason := "below-compression-threshold"
+				if preference == "original" {
+					reason = "user-setting"
+				}
+				diagnose(ctx, "video selected source=original reason=%s bytes=%d uploadable=%t", reason, size, size <= maxUpload)
+			}
+			if size > maxUpload && plan.timeout > 0 {
+				return 0, errors.New("Film nadal przekracza limit wysyłki 90 MiB.")
+			}
 		}
-		if st.Size() > maxUpload {
+		if size > maxUpload {
 			return 0, errors.New("Plik przekracza limit 90 MiB.")
 		}
-		name := filepath.Base(path)
-		ct, err := localAttachmentType(f, name)
-		if err != nil {
-			return 0, err
-		}
-		p, err := a.uploadMedia(ctx, cli, f, st.Size(), &signalpb.AttachmentPointer{
-			FileName: proto.String(name), ContentType: proto.String(ct), Thumbnail: decodeUIPoster(r.Poster),
-		})
+		p, err := a.uploadMedia(ctx, connection, f, size, meta, progress)
 		if err != nil {
 			return 0, err
 		}
 		m.Attachments = []*signalpb.AttachmentPointer{p}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if video {
+		if err := a.transfer.Acquire(ctx, 1); err != nil {
+			return 0, err
+		}
+		defer a.transfer.Release(1)
+		// The session and the conversation settings may change during the upload.
+		target, err = a.sendDestination(ctx, cli, r.Owner, peer)
+		if err != nil {
+			return 0, err
+		}
 	}
 	if err = a.sendData(ctx, cli, r.Owner, peer.String(), target, m); err != nil {
 		return 0, err
@@ -104,6 +204,15 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 }
 
 func (a *account) sendDestination(ctx context.Context, cli *signalmeow.Client, owner string, peer libsignalgo.ServiceID) (libsignalgo.ServiceID, error) {
+	a.mu.Lock()
+	state, current := a.state, a.client
+	a.mu.Unlock()
+	if current != cli || state.Owner != owner {
+		return libsignalgo.ServiceID{}, errors.New("Sesja uległa zmianie. Otwórz ponownie rozmowę.")
+	}
+	if state.State != "online" {
+		return libsignalgo.ServiceID{}, errors.New("Brak połączenia z Signalem.")
+	}
 	var seconds uint32
 	err := a.db.QueryRowContext(ctx, "SELECT seconds FROM chat_timer WHERE owner=? AND peer=?", owner, peer.String()).Scan(&seconds)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

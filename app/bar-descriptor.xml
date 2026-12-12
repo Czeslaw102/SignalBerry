@@ -2,7 +2,7 @@
 <qnx xmlns="http://www.qnx.com/schemas/application/1.0">
     <id>org.signalberry.client</id>
     <name>SignalBerry</name>
-    <versionNumber>0.4.38</versionNumber>
+    <versionNumber>0.4.63</versionNumber>
     <buildId>1</buildId>
     <description>Klient Signal dla BlackBerry 10.</description>
     <author>SignalBerry</author>
@@ -14,6 +14,7 @@
         <asset entryPointId="SignalBerryService" path="../build/signalberryd" type="Qnx/Elf">signalberryd</asset>
         <asset path="../build/video-thumbnailer" type="Qnx/Elf">video-thumbnailer</asset>
         <asset path="../build/ui/signalberry-hub" type="Qnx/Elf">signalberry-hub</asset>
+        <asset path="../build/ui/video-openmax" type="Qnx/Elf">video-openmax</asset>
     </configuration>
     <entryPoint id="SignalBerry"><name>SignalBerry</name><entryPointType>Qnx/Cascades</entryPointType></entryPoint>
     <entryPoint id="SignalBerryService">

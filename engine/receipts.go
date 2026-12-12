@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS incoming_read (
  owner TEXT NOT NULL, sender TEXT NOT NULL, sent INTEGER NOT NULL, acknowledged INTEGER NOT NULL,
  PRIMARY KEY(owner,sender,sent));
 CREATE INDEX IF NOT EXISTS pending_reads ON incoming_read(owner,acknowledged);
+CREATE TABLE IF NOT EXISTS outgoing_receipt_time (
+ owner TEXT NOT NULL, recipient TEXT NOT NULL, sent INTEGER NOT NULL, stage INTEGER NOT NULL, at INTEGER NOT NULL,
+ PRIMARY KEY(owner,recipient,sent,stage));
 `
 
 func validReceiptTime(sent uint64) bool {
@@ -58,6 +61,7 @@ func (a *account) recordReceipt(owner string, receipt *events.Receipt) (bool, er
 	}
 	defer tx.Rollback()
 	var changed bool
+	at := time.Now().UnixMilli()
 	for _, sent := range receipt.Content.GetTimestamp() {
 		if !validReceiptTime(sent) {
 			continue
@@ -69,6 +73,16 @@ func (a *account) recordReceipt(owner string, receipt *events.Receipt) (bool, er
 			return false, err
 		}
 		n, err := res.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		changed = changed || n > 0
+		res, err = tx.Exec("INSERT OR IGNORE INTO outgoing_receipt_time VALUES(?,?,?,?,?)",
+			owner, receipt.Sender.String(), sent, stage, at)
+		if err != nil {
+			return false, err
+		}
+		n, err = res.RowsAffected()
 		if err != nil {
 			return false, err
 		}

@@ -21,6 +21,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/store"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/types"
 	"go.mau.fi/util/dbutil"
+	"golang.org/x/sync/semaphore"
 )
 
 type status struct {
@@ -45,7 +46,8 @@ type account struct {
 	mu             sync.Mutex
 	state          status
 	client         *signalmeow.Client
-	transfer       sync.Mutex
+	transfer       *semaphore.Weighted
+	videoSend      sync.Mutex
 	photoCommit    sync.Mutex
 	videoDecode    sync.Mutex
 	videoRetry     map[string]time.Time
@@ -67,7 +69,7 @@ func openAccount(parent context.Context, dir, shared string) (*account, error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	a := &account{ctx: ctx, cancel: cancel, dir: dir, db: db.RawDB, devices: store.NewStore(db, nil), shared: shared, hubWake: make(chan struct{}, 1), reads: readWorker{wake: make(chan struct{}, 1)}, resumeCheck: make(chan string, 1), state: status{State: "unlinked"}}
+	a := &account{ctx: ctx, cancel: cancel, dir: dir, db: db.RawDB, devices: store.NewStore(db, nil), shared: shared, hubWake: make(chan struct{}, 1), reads: readWorker{wake: make(chan struct{}, 1)}, resumeCheck: make(chan string, 1), state: status{State: "unlinked"}, transfer: semaphore.NewWeighted(1)}
 	if err = a.initialize(); err != nil {
 		a.close()
 		return nil, err
@@ -267,18 +269,18 @@ func (a *account) start(d *store.Device) {
 				a.mu.Unlock()
 				if ready && !requestedContacts {
 					requestedContacts = true
-					a.transfer.Lock()
+					_ = a.transfer.Acquire(context.Background(), 1)
 					ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 					cli.SendContactSyncRequest(ctx)
 					cancel()
 					cli.QueueStorageSync(a.ctx)
-					a.transfer.Unlock()
+					a.transfer.Release(1)
 				}
 			}
 			check.clear()
 			if loggedOut {
 				// Stop further use of the old session before allowing a new QR.
-				a.transfer.Lock()
+				_ = a.transfer.Acquire(context.Background(), 1)
 				a.reads.send.Lock()
 				err := cli.ClearKeysAndDisconnect(a.ctx)
 				a.reads.send.Unlock()
@@ -291,18 +293,18 @@ func (a *account) start(d *store.Device) {
 					a.state.Notice = "Nie udało się zamknąć sesji. Uruchom usługę ponownie."
 				}
 				a.mu.Unlock()
-				a.transfer.Unlock()
+				a.transfer.Release(1)
 				return
 			}
 			a.mu.Lock()
 			a.state.State = "offline"
 			a.state.CatchingUp = true
 			a.mu.Unlock()
-			a.transfer.Lock()
+			_ = a.transfer.Acquire(context.Background(), 1)
 			a.reads.send.Lock()
 			cli.StopReceiveLoops()
 			a.reads.send.Unlock()
-			a.transfer.Unlock()
+			a.transfer.Release(1)
 			select {
 			case <-a.ctx.Done():
 				return
@@ -352,12 +354,25 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 	case "clearCache":
 		return a.clearPhotoCache()
 	}
-	switch r.Op {
-	case "send", "download", "sync", "forward", "react", "pin", "unpin", "edit", "deleteAll", "deleteLocal", "safetyRefresh", "safetyVerify", "safetyClear":
-		if !a.transfer.TryLock() {
+	switch {
+	case r.cancellableVideo():
+		if !a.videoSend.TryLock() {
 			return nil, errors.New("Trwa inna operacja. Spróbuj za chwilę.")
 		}
-		defer a.transfer.Unlock()
+		defer a.videoSend.Unlock()
+	case r.Op == "send" && r.Path == "":
+		if err := a.transfer.Acquire(ctx, 1); err != nil {
+			return nil, err
+		}
+		defer a.transfer.Release(1)
+	default:
+		switch r.Op {
+		case "send", "download", "sync", "forward", "react", "pin", "unpin", "edit", "deleteAll", "deleteLocal", "safetyRefresh", "safetyVerify", "safetyClear":
+			if !a.transfer.TryAcquire(1) {
+				return nil, errors.New("Trwa inna operacja. Spróbuj za chwilę.")
+			}
+			defer a.transfer.Release(1)
+		}
 	}
 	a.mu.Lock()
 	s, cli, unlink := a.state, a.client, a.unlink
@@ -379,7 +394,7 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 		return a.contacts(ctx, cli, s.Owner)
 	}
 	if r.Op == "history" {
-		return a.historyRange(ctx, s.Owner, r.Peer, a.receiptRecipient(ctx, cli, r.Peer), r.Before, r.Floor)
+		return a.historyWindow(ctx, s.Owner, r.Peer, a.receiptRecipient(ctx, cli, r.Peer), r.Before, r.Floor, r.Around)
 	}
 	online := s.State == "online"
 	switch r.Op {
@@ -399,6 +414,17 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 		return a.ownProfile(ctx, cli, s.Owner, online), nil
 	case "pins":
 		return a.pinned(ctx, s.Owner, r.Peer)
+	case "messageInfo":
+		return a.messageInfo(ctx, s.Owner, r.Peer, a.receiptRecipient(ctx, cli, r.Peer), r.Message)
+	case "searchMessages":
+		return a.searchMessages(ctx, s.Owner, r.Peer, r.Text, r.Before)
+	case "attachmentInfo":
+		file, _, kind, err := a.openOutgoingAttachment(r.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		return videoExtension(&signalpb.AttachmentPointer{ContentType: &kind}, file.Name()) != "", nil
 	case "videoPoster":
 		return a.keepVideoPoster(ctx, r)
 	case "video":

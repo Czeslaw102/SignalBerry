@@ -1,0 +1,28 @@
+--- a/codec/common/src/WelsThreadLib.cpp
++++ b/codec/common/src/WelsThreadLib.cpp
+@@ -512,7 +512,7 @@
+   pInfo->ProcessorCount = emscripten_num_logical_cores();
+   return WELS_THREAD_ERROR_OK;
+ 
+-#elif defined(__Fuchsia__)
++#elif defined(__Fuchsia__) || defined(__QNXNTO__)
+ 
+   pInfo->ProcessorCount = sysconf(_SC_NPROCESSORS_ONLN);
+   return WELS_THREAD_ERROR_OK;
+--- a/codec/common/src/cpu.cpp
++++ b/codec/common/src/cpu.cpp
+@@ -251,6 +251,14 @@
+ 
+   return uiCPU;
+ }
++#elif defined(__QNXNTO__)
++#include <sys/syspage.h>
++uint32_t WelsCPUFeatureDetect (int32_t* pNumberOfLogicProcessors) {
++  if (pNumberOfLogicProcessors)
++    *pNumberOfLogicProcessors = _syspage_ptr ? _syspage_ptr->num_cpu : 1;
++  const bool neon = _syspage_ptr && (SYSPAGE_ENTRY(cpuinfo)->flags & ARM_CPU_FLAG_NEON);
++  return WELS_CPU_ARMv7 | WELS_CPU_VFPv3 | (neon ? WELS_CPU_NEON : 0);
++}
+ 
+ #elif defined(__APPLE__)
+ uint32_t WelsCPUFeatureDetect (int32_t* pNumberOfLogicProcessors) {

@@ -69,6 +69,7 @@ func TestOutgoingReceiptsSurviveRestartAndFollowEdits(t *testing.T) {
 	status("owner", peer.String(), otherSent, deliverySent)
 
 	receipt(peer, signalpb.ReceiptMessage_READ, true, sent, otherSent)
+	receipt(peer, signalpb.ReceiptMessage_DELIVERY, true, sent, otherSent)
 	receipt(peer, signalpb.ReceiptMessage_DELIVERY, false, sent, otherSent)
 	receipt(peer, signalpb.ReceiptMessage_READ, false, otherSent)
 	status("owner", peer.String(), sent, deliveryRead)
@@ -98,6 +99,22 @@ func TestOutgoingReceiptsSurviveRestartAndFollowEdits(t *testing.T) {
 	defer a.close()
 	status("owner", peer.String(), sent, deliveryDelivered)
 	status("owner", peer.String(), otherSent, deliveryRead)
+	messages, err := a.history(ctx, "owner", peer.String(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range messages {
+		info, err := a.messageInfo(ctx, "owner", peer.String(), peer.String(), message.ID)
+		if err != nil || info.Sent != message.Sent || info.Own != message.Own {
+			t.Fatalf("message info: %+v, %v", info, err)
+		}
+		if info.Own && (info.Delivered == 0 || info.Read == 0 || info.Received != 0) {
+			t.Fatalf("outgoing times: %+v", info)
+		}
+		if !info.Own && (info.Received == 0 || info.Delivered != 0 || info.Read != 0) {
+			t.Fatalf("incoming times: %+v", info)
+		}
+	}
 }
 
 func TestIncomingReadQueueScopesAndAcknowledgesReadVersions(t *testing.T) {

@@ -1,6 +1,5 @@
 import bb.cascades 1.4
 import bb.cascades.pickers 1.0
-import bb.system 1.2
 import signalberry 1.0
 import "Presentation.js" as Format
 
@@ -19,7 +18,18 @@ Page {
     property variant reactionEntry
     property variant pins: []
     property string pinsId
-    property real pinJump: 0
+    property real jumpTarget: 0
+    property real highlightedMessage: 0
+    property real requestedAround: 0
+    property bool detachedHistory: false
+    property string messageInfoId
+    property string panelKind
+    property variant panelInfo
+    property variant pinItem
+    property bool panelConfirmed: false
+    property real panelPinJump: 0
+    property string videoChoicePath
+    property bool videoOpeningEnter: false
     property real pinClock: Date.now()
     property variant activePins: pins.filter(function(pin) { return !pin.expiry || pin.expiry > page.pinClock })
     property variant videoData: ({})
@@ -43,6 +53,9 @@ Page {
     property string sendId
     property string fileId
     property string staged
+    property string attachmentInfoId
+    property bool stagedVideo: false
+    property string cancellingVideo
     property string stagedPoster
     property string posterAttemptFor
     property bool preparingPoster: false
@@ -60,7 +73,9 @@ Page {
     property bool updatingRows: false
     property variant messages: []
     property variant outgoing: navigator ? navigator.outgoing.filter(function(item) { return item.peer === page.peer }) : []
-    property bool sending: !!sendId || outgoing.some(function(item) { return item.pending })
+    property variant videoUpload: videoRequest && navigator ? navigator.videoUploads[videoRequest] : null
+    property bool sending: !!sendId || outgoing.some(function(item) { return item.pending && !item.video })
+    property bool attachmentBusy: !!navigator && navigator.videoSending
     property bool autoPhoto: !navigator || navigator.enginePrefs.autoPhoto
     property bool photoOnMobile: !navigator || navigator.enginePrefs.photoOnMobile
     onPhotoOnMobileChanged: {
@@ -80,11 +95,22 @@ Page {
     }
     property real revision: navigator ? navigator.session.revision : 0
     property bool showReadReceipts: !!navigator && !!navigator.session.readReceipts
-    property bool canSend: visibleChat && navigator.online && !sending && !fileId
-        && !changeId && !preparingPoster && (!!composer.text.trim() || (!editing && !!staged))
+    property bool messageReady: visibleChat && navigator.online && !sending && !fileId
+        && !changeId && !preparingPoster && !attachmentInfoId && (!staged || !attachmentBusy)
+        && (!!composer.text.trim() || (!editing && !!staged))
+    property bool canSend: messageReady && !panelKind && !videoOpeningEnter
     // -2 means no pending scroll. -1 means the latest message.
     property int nextScroll: -2
-    property bool preserveScrollOffset: false
+
+    function activeVideoUpload() {
+        var uploads = navigator ? navigator.videoUploads : ({})
+        for (var i = 0; i < outgoing.length; ++i) {
+            if (uploads[outgoing[i].request]) return outgoing[i].request
+        }
+        return ""
+    }
+    property string videoRequest: activeVideoUpload()
+    onVideoRequestChanged: if (cancellingVideo !== videoRequest) cancellingVideo = ""
 
     function open(nav, contact) {
         resetConversation()
@@ -94,26 +120,25 @@ Page {
         navigator = nav
         restoreDraft()
         opened = true
-        if (outgoing.length) renderTimeline(false, true)
+        if (outgoing.length) renderTimeline()
         load(0)
     }
 
     function resetConversation() {
         // The navigation pane has finished popping this page before it can be reused.
         // In-flight IPC requests keep their old IDs and are ignored after reopening.
-        historyId = readId = sendId = changeId = fileId = pinsId = photoId = posterId = ""
+        historyId = readId = sendId = changeId = fileId = pinsId = photoId = posterId =
+            messageInfoId = attachmentInfoId = cancellingVideo = ""
         historyError = posterKey = incomingPosterPath = ""
-        editing = pinJump = selectedFile = requestedBefore = requestedFloor = 0
+        editing = jumpTarget = highlightedMessage = requestedAround = selectedFile = requestedBefore = requestedFloor = 0
         readThrough = 0
         olderRetryAt = 0
         readOnOpen = true
         nextScroll = -2
-        preserveScrollOffset = false
-        loadedOlder = more = refreshPending = photoAutomatic = false
+        loadedOlder = more = refreshPending = photoAutomatic = detachedHistory = stagedVideo = false
         quoteEntry = reactionEntry = photoRequest = pendingPhoto = incomingPosterItem = null
-        pinDuration.item = null
-        pinChooser.itemsToShow = []
-        deletion = ({})
+        resetPanel()
+        pinnedRows.removeAll()
         pins = []
         photoQueue = []
         photoPaths = ({})
@@ -130,6 +155,7 @@ Page {
 
     function closeConversation() {
         opened = false
+        chatSearch.close()
         if (posterCapture.control) posterCapture.control.cancel()
         pickingEmoji = false
         readDelay.stop()
@@ -138,9 +164,9 @@ Page {
         pinTime.stop()
         if (pick.requestGeneration) pick.close()
         if (save.requestGeneration) save.close()
-        if (confirmDelete.requestGeneration) confirmDelete.cancel()
-        if (pinDuration.requestGeneration) pinDuration.cancel()
-        if (pinChooser.requestGeneration) pinChooser.cancel()
+        videoOpeningEnter = panelConfirmed = false
+        panelPinJump = 0
+        if (panelKind) chatDialog.close()
         bridge.flushDrafts()
     }
 
@@ -184,18 +210,19 @@ Page {
             reactionEntry = null
         }
         if (pickerSlot.control) pickerSlot.control.modelActive = visibleChat && pickingEmoji
-        if (opened && scroll.atEnd) scrollTo(-1)
+        if (opened && scroll.atBeginning) scrollTo(-1)
     }
 
-    function load(before) {
-        if (!opened || owner !== navigator.session.owner) return
+    function load(before, around) {
+        if (!opened || owner !== navigator.session.owner || (detachedHistory && !before && !around)) return
         if (historyId) {
             if (!before) refreshPending = true
             return
         }
         requestedBefore = before
-        requestedFloor = !before && loadedOlder && messages.length ? messages[messages.length - 1].id : 0
-        historyId = bridge.request("history", {owner:owner, peer:page.peer, before:before, floor:requestedFloor})
+        requestedAround = around || 0
+        requestedFloor = !before && !around && loadedOlder && messages.length ? messages[messages.length - 1].id : 0
+        historyId = bridge.request("history", {owner:owner, peer:page.peer, before:before, floor:requestedFloor, around:requestedAround})
     }
 
     function loadOlder() {
@@ -205,108 +232,70 @@ Page {
 
     function nearOlderMessages() {
         if (!visibleChat || updatingRows || !more || !messages.length || historyId ||
-                nextScroll !== -2 || pinJump || Date.now() < olderRetryAt)
+                nextScroll !== -2 || jumpTarget || Date.now() < olderRetryAt)
             return false
         var first = scroll.firstVisibleItem
-        return scroll.atBeginning || (first.length > 0 && first[0] <= 6)
+        return scroll.atEnd || (first.length > 0 && first[0] >= rows.size() - 8)
     }
 
     function scheduleOlder() {
         if (nearOlderMessages() && !olderDelay.active) olderDelay.start()
     }
 
-    function scrollTo(index, preserveOffset) {
+    function scrollTo(index) {
         nextScroll = index
-        preserveScrollOffset = !!preserveOffset
         move.start()
     }
 
-    function applyHistory(data, before) {
-        var follow = !before && (scroll.atEnd || !rows.size())
+    function applyHistory(data, before, around) {
         var hasMore = data.length === 50
         if (before) {
             messages = messages.concat(data)
             loadedOlder = true
             more = hasMore
-        } else {
+        } else if (around && data.length) {
+            detachedHistory = true
+            loadedOlder = false
+            more = hasMore
+            messages = data
+        } else if (!around) {
             messages = data
             if (!requestedFloor) more = hasMore
         }
         navigator.clearConfirmedSends(peer, messages)
-        renderTimeline(before, follow)
+        renderTimeline()
         if (!before) refreshPins()
-        if (pinJump) revealPin()
+        if (jumpTarget) revealMessage(around)
     }
 
-    function renderTimeline(before, follow) {
-        var first = scroll.firstVisibleItem
-        var anchor = first.length ? rows.data(first) : null
-        if (before && anchor && anchor.day && first[0] + 1 < rows.size())
-            anchor = rows.value(first[0] + 1)
+    function renderTimeline() {
         var next = Format.timeline(Format.withOutgoing(messages, outgoing), new Date())
         var previous = rows.size()
         var prefix = 0
         while (prefix < previous && prefix < next.length && rows.value(prefix).key === next[prefix].key)
             ++prefix
         var sameOrder = prefix === previous && previous === next.length
-        var added = next.length - previous
-        // Every old message row keeps its index relative to the others. The former
-        // first day's header can move if the new page starts on that same day.
-        var prepend = before && added > 0 && previous > 1 && !!rows.value(0).day
-        for (var i = 1; prepend && i < previous; ++i)
-            prepend = rows.value(i).key === next[added + i].key
         updatingRows = true
         if (!sameOrder) bridge.traceModel(true, previous, next.length, prefix)
-        if (prefix === previous) {
-            for (var j = 0; j < previous; ++j) {
-                var current = rows.value(j)
-                var incoming = next[j]
-                if (current.body !== incoming.body || current.name !== incoming.name ||
-                        current.day !== incoming.day || current.timeAt !== incoming.timeAt ||
-                        current.photo !== incoming.photo || current.video !== incoming.video ||
-                        current.ratio !== incoming.ratio || current.edited !== incoming.edited ||
-                        current.message !== incoming.message || current.file !== incoming.file ||
-                        current.pending !== incoming.pending || current.queuedFile !== incoming.queuedFile ||
-                        current.original !== incoming.original || current.delivery !== incoming.delivery ||
-                        current.myReaction !== incoming.myReaction || current.reactionLabel !== incoming.reactionLabel ||
-                        JSON.stringify(current.quote) !== JSON.stringify(incoming.quote))
-                    rows.replace(j, incoming)
-            }
-            if (next.length > previous) rows.append(next.slice(previous))
-        } else if (prepend) {
-            rows.insert(0, next.slice(0, added))
-            if (rows.value(added).key !== next[added].key)
-                rows.replace(added, next[added])
-        } else {
-            rows.clear()
-            if (next.length) rows.append(next)
-        }
+        Format.updateTimeline(rows, next)
         rowCount = next.length
         updatingRows = false
         if (!sameOrder) bridge.traceModel(false, previous, next.length, prefix)
-        if (follow && next.length && !sameOrder) scrollTo(-1)
-        else if (!sameOrder && anchor) {
-            for (var k = 0; k < next.length; ++k) {
-                if (next[k].key === anchor.key) {
-                    scrollTo(k, prepend)
-                    break
-                }
-            }
-        }
         prefetchPhotos()
         scheduleRead()
         scheduleOlder()
     }
 
     function scheduleRead() {
-        if (visibleChat && !readId && messages.length && (readOnOpen || scroll.atEnd) && nextScroll === -2)
+        if (visibleChat && !detachedHistory && !updatingRows && !readId && !requestedAround &&
+                messages.length && (readOnOpen || scroll.atBeginning) && nextScroll === -2)
             readDelay.start()
     }
 
     function markRead() {
-        if (!opened || !visibleChat || readId || nextScroll !== -2 || owner !== navigator.session.owner)
+        if (!opened || !visibleChat || detachedHistory || readId || requestedAround || nextScroll !== -2 || owner !== navigator.session.owner)
             return
-        if (!messages.length || (!readOnOpen && !scroll.atEnd)) return
+        if (!messages.length || (!readOnOpen && !scroll.atBeginning)) return
         var through = messages[0].id
         if (readOnOpen || through !== readThrough || Format.newestPageHasUnread(messages)) {
             readOnOpen = false
@@ -332,7 +321,7 @@ Page {
     }
 
     function prepareStagedPoster() {
-        if (!visibleChat || !/[.](mp4|m4v|mov|3gp|3g2|webm|mkv|avi|mpg|mpeg|mts)$/i.test(staged) ||
+        if (!visibleChat || !stagedVideo || !staged ||
                 posterAttemptFor === staged) return
         cancelIncomingPoster()
         posterAttemptFor = staged
@@ -365,7 +354,8 @@ Page {
         posterAttemptFor = ""
         stagedPoster = ""
         preparingPoster = false
-        prepareStagedPoster()
+        stagedVideo = false
+        attachmentInfoId = opened && staged ? bridge.request("attachmentInfo", {owner:owner, path:staged}) : ""
     }
 
     function keepVideoPoster(item, jpeg) {
@@ -376,35 +366,113 @@ Page {
         return true
     }
 
-    function send() {
+    function send(openingEnter) {
         if (!canSend) return
+        if (!editing && stagedVideo) {
+            if (appSettings.videoCompression === "ask") {
+                pickingEmoji = false
+                videoChoicePath = staged
+                // Open after the composer's Enter has been released.
+                if (openingEnter) videoOpeningEnter = true
+                else openVideoChoice()
+                return
+            }
+            submitMessage(appSettings.videoCompression)
+        } else submitMessage("")
+    }
+
+    function openVideoChoice() {
+        videoOpeningEnter = false
+        if (!messageReady || panelKind || editing || !stagedVideo || staged !== videoChoicePath) return
+        compressionChoice.selectedIndex = 0
+        videoQualityChoice.selectedIndex = appSettings.videoQuality === "high" ? 1 : 0
+        videoPreference.selectedIndex = 0
+        showPanel("video")
+    }
+
+    function showPanel(kind) {
+        panelKind = kind
+        chatDialog.open()
+    }
+
+    function resetPanel() {
+        panelKind = videoChoicePath = ""
+        videoOpeningEnter = panelConfirmed = false
+        panelPinJump = 0
+        panelInfo = pinItem = null
+        deletion = ({})
+    }
+
+    function panelClosed() {
+        var kind = panelKind
+        var confirm = panelConfirmed
+        var jump = panelPinJump
+        var file = videoChoicePath
+        var item = pinItem
+        var deleted = deletion
+        resetPanel()
+        if (kind === "video" && !confirm && staged === file) staged = ""
+        if (!visibleChat || !kind) return
+        if (jump) {
+            pinClock = Date.now()
+            if (pinFor(jump)) jumpToMessage(jump)
+            else navigator.showNotice(qsTr("Wiadomość nie jest już dostępna."))
+        } else if (!confirm) {
+            if (chatSearch.visible) chatSearch.open()
+            else focusComposer()
+        } else if (kind === "video" && !editing && stagedVideo && staged === file) {
+            var mode = compressionChoice.selectedOption.value
+            var quality = mode === "compress" ? videoQualityChoice.selectedOption.value : ""
+            if (submitMessage(mode, quality)) {
+                var remember = videoPreference.selectedOption.value === "remember"
+                if (remember && quality) appSettings.videoQuality = quality
+                appSettings.videoCompression = remember ? mode : "ask"
+            }
+        } else if (kind === "pinDuration" && item && pinDurationChoice.selectedIndex > 0) {
+            detail("pin", item, "", pinDurationChoice.selectedOption.value)
+        } else if (kind === "delete" && deleted.message && !changeId) {
+            changeId = bridge.request(deleted.remote ? "deleteAll" : "deleteLocal",
+                {owner:owner, peer:peer, message:deleted.message})
+        }
+    }
+
+    function submitMessage(mode, quality) {
+        if (!messageReady || panelKind) return false
+        if (stagedVideo && !editing && mode !== "compress" && mode !== "original") return false
+        if (!stagedVideo) mode = ""
         var text = composer.text
         rememberDraft(text)
         pickingEmoji = false
         if (editing) {
             sendId = bridge.request("edit", {owner:owner, peer:peer, message:editing, text:text})
-            return
+            return true
         }
         navigator.sendMessage({owner:owner, peer:peer, message:quoteEntry ? quoteEntry.message : 0,
-            text:text, path:staged, poster:stagedPoster}, quoteEntry)
+            text:text, path:staged, poster:stagedPoster, videoCompression:mode,
+            videoQuality:mode === "compress" ? (quality || appSettings.videoQuality) : ""}, quoteEntry)
         restoringDraft = true
         composer.restoreText("")
         restoringDraft = false
         staged = ""
         quoteEntry = null
-        renderTimeline(false, true)
+        if (detachedHistory) showLatest()
+        renderTimeline()
+        if (!scroll.atBeginning) scrollTo(-1)
+        return true
     }
 
-    function sentMessage(item, error) {
+    function sentMessage(item, error, cancelled) {
         if (!opened) return
-        if (error) {
+        if (error && (!item.video || (!editing && !composer.text && !staged && !quoteEntry && !sending))) {
             restoreDraft()
-            staged = item.path
-            quoteEntry = item.quoted
+            if (!cancelled) {
+                staged = item.path
+                quoteEntry = item.quoted
+            }
         }
-        renderTimeline(false, scroll.atEnd)
+        renderTimeline()
         load(0)
-        if (visibleChat) focusComposer()
+        if (!item.video && visibleChat && !panelKind && !chatSearch.visible) focusComposer()
     }
 
     function quote(item) {
@@ -437,15 +505,10 @@ Page {
             detail("unpin", item)
             return
         }
-        if (pinDuration.requestGeneration) return
-        pinDuration.item = item
-        pinDuration.requestGeneration = conversationGeneration
-        pinDuration.clearList()
-        pinDuration.appendItem(qsTr("24 godziny"))
-        pinDuration.appendItem(qsTr("7 dni"))
-        pinDuration.appendItem(qsTr("30 dni"))
-        pinDuration.appendItem(qsTr("Bezterminowo"))
-        pinDuration.show()
+        if (!visibleChat || panelKind) return
+        pinItem = item
+        pinDurationChoice.selectedIndex = 0
+        showPanel("pinDuration")
     }
 
     function refreshPins() {
@@ -454,28 +517,73 @@ Page {
     }
 
     function showPins() {
-        if (pinChooser.requestGeneration) return
-        pinChooser.requestGeneration = conversationGeneration
-        pinChooser.itemsToShow = activePins
-        pinChooser.clearList()
-        for (var i = 0; i < activePins.length; ++i)
-            pinChooser.appendItem(Format.excerpt(activePins[i].text || qsTr("Załącznik")))
-        pinChooser.show()
+        if (!visibleChat || panelKind) return
+        pinClock = Date.now()
+        var items = activePins.slice().reverse()
+        if (!items.length) {
+            navigator.showNotice(qsTr("Brak przypiętych wiadomości."))
+        } else if (items.length === 1) {
+            jumpToMessage(items[0].id)
+        } else {
+            pinnedRows.removeAll()
+            for (var j = 0; j < items.length; ++j) {
+                var row = pinnedRowDef.createObject()
+                if (row) {
+                    row.messageId = items[j].id
+                    pinnedRows.add(row)
+                }
+            }
+            showPanel("pinnedList")
+        }
     }
 
-    function revealPin() {
+    function openPinnedMessage(id) {
+        if (panelKind !== "pinnedList") return
+        panelPinJump = id
+        chatDialog.close()
+    }
+
+    function jumpToMessage(id) {
+        jumpTarget = id
+        revealMessage(0)
+    }
+
+    function revealMessage(loadedAround) {
+        if (historyId) return
         for (var i = 0; i < rows.size(); ++i) {
-            if (rows.value(i).message === pinJump) {
-                pinJump = 0
+            if (rows.value(i).message === jumpTarget) {
+                highlightedMessage = jumpTarget
+                jumpTarget = 0
                 scrollTo(i)
                 return
             }
         }
-        if (more && messages.length) loadOlder()
+        if (loadedAround !== jumpTarget) load(0, jumpTarget)
         else {
-            pinJump = 0
-            navigator.showNotice(qsTr("Przypięta wiadomość jest niedostępna."))
+            jumpTarget = 0
+            navigator.showNotice(qsTr("Wiadomość nie jest już dostępna."))
         }
+    }
+
+    function showLatest() {
+        jumpTarget = highlightedMessage = 0
+        if (detachedHistory || requestedAround) {
+            historyId = ""
+            detachedHistory = loadedOlder = refreshPending = false
+            readOnOpen = true
+            load(0)
+        }
+        scrollTo(-1)
+    }
+
+    function showMessageInfo(item) {
+        if (!visibleChat || !item.message || messageInfoId || panelKind) return
+        messageInfoId = bridge.request("messageInfo", {owner:owner, peer:peer, message:item.message})
+    }
+
+    function timestamp(ms) {
+        if (!ms) return qsTr("Brak danych")
+        return Qt.formatDate(new Date(ms), "dd.MM.yyyy") + " " + Format.clock(ms, appSettings.twelveHourClock)
     }
 
     function focusComposer() { composer.focusEditor() }
@@ -499,12 +607,9 @@ Page {
     }
 
     function askDelete(item, remote) {
-        if (confirmDelete.requestGeneration) return
-        confirmDelete.requestGeneration = conversationGeneration
+        if (!visibleChat || panelKind || !item.message || changeId) return
         deletion = {message:item.message, remote:remote}
-        confirmDelete.body = remote ? qsTr("Usunąć wiadomość u wszystkich w tej rozmowie?")
-            : qsTr("Usunąć wiadomość z historii na tym BlackBerry?")
-        confirmDelete.show()
+        showPanel("delete")
     }
 
     function saveFile(item) {
@@ -558,7 +663,7 @@ Page {
     function prefetchPhotos() {
         if (!opened || updatingRows || !scroll || !rows) return
         var first = scroll.firstVisibleItem
-        var start = first.length ? first[0] : Math.max(0, rows.size() - 9)
+        var start = first.length ? Math.max(0, first[0] - 3) : 0
         var queue = []
         for (var i = start; i < Math.min(rows.size(), start + 12); ++i) {
             var item = rows.value(i)
@@ -588,15 +693,18 @@ Page {
 
     function handleResult(id, data, error) {
         if (!opened) return
+        if (chatSearch.acceptResult(id, data, error)) return
         if (id === historyId) {
             historyId = ""
             historyError = error || ""
+            var around = requestedAround
+            requestedAround = 0
             if (!error) {
                 olderRetryAt = 0
-                applyHistory(data || [], requestedBefore)
+                applyHistory(data || [], requestedBefore, around)
             } else {
                 if (requestedBefore) olderRetryAt = Date.now() + 3000
-                pinJump = 0
+                jumpTarget = 0
             }
             if (refreshPending) {
                 refreshPending = false
@@ -605,6 +713,23 @@ Page {
         } else if (id === pinsId) {
             pinsId = ""
             if (!error) pins = data || []
+        } else if (id === attachmentInfoId) {
+            attachmentInfoId = ""
+            if (error) {
+                staged = ""
+                navigator.showNotice(error)
+            } else {
+                stagedVideo = !!data
+                prepareStagedPoster()
+            }
+        } else if (id === messageInfoId) {
+            messageInfoId = ""
+            if (!visibleChat || panelKind) return
+            if (error) navigator.showNotice(error)
+            else {
+                panelInfo = data
+                showPanel("info")
+            }
         } else if (id === readId) {
             readId = ""
             if (error) {
@@ -669,7 +794,10 @@ Page {
         }
     }
 
-    onRevisionChanged: if (opened) load(0)
+    onRevisionChanged: if (opened) {
+        if (detachedHistory) refreshPins()
+        else load(0)
+    }
     property bool visibleChat: opened && !!navigator && navigator.top === page && navigator.foreground
     onVisibleChatChanged: {
         if (pickerSlot.control) pickerSlot.control.modelActive = visibleChat && pickingEmoji
@@ -681,6 +809,7 @@ Page {
             scheduleRead()
             scheduleOlder()
         } else if (opened) {
+            videoOpeningEnter = false
             olderDelay.stop()
             cancelIncomingPoster()
             if (preparingPoster && posterCapture.control) {
@@ -699,13 +828,34 @@ Page {
     }
     keyListeners: KeyListener {
         onKeyPressed: {
-            if (sending || composer.editorFocused) return
+            if (panelKind || sending || composer.editorFocused || chatSearch.visible) return
             var c = event.unicode
             if (!event.ctrlPressed && event.keycap < 0xe000 && c && c >= " " && c !== "\u007f")
                 composer.appendText(c)
         }
+        onKeyReleased: if (page.videoOpeningEnter && Format.isEnterKey(event)) page.openVideoChoice()
     }
     actionBarVisibility: ChromeVisibility.Hidden
+    // The composer opens the native overflow without showing a second action bar.
+    actions: [
+        ActionItem {
+            title: qsTr("Szukaj w rozmowie")
+            imageSource: "asset:///images/search.png"
+            ActionBar.placement: ActionBarPlacement.InOverflow
+            enabled: page.visibleChat && !page.panelKind
+            onTriggered: {
+                page.pickingEmoji = false
+                chatSearch.open()
+            }
+        },
+        ActionItem {
+            title: qsTr("Przypięte wiadomości")
+            imageSource: "file:///usr/share/icons/bb_action_flag.png"
+            ActionBar.placement: ActionBarPlacement.InOverflow
+            enabled: page.visibleChat && !page.panelKind
+            onTriggered: page.showPins()
+        }
+    ]
 
     titleBar: ChatTitleBar {
         person: page.person
@@ -713,266 +863,419 @@ Page {
         avatarPath: page.navigator ? page.navigator.avatarPath(page.person) : ""
         status: page.navigator && !page.navigator.online ? qsTr("Łączenie z Signalem…")
             : ""
-        onBack: if (page.navigator.top === page) page.navigator.pop()
-        onProfileRequested: if (page.navigator && page.navigator.top === page) page.navigator.openProfile(page.person)
+        onBack: if (page.navigator.top === page) {
+            if (page.panelKind) chatDialog.close()
+            else page.navigator.pop()
+        }
+        onProfileRequested: if (!page.panelKind && page.navigator && page.navigator.top === page) page.navigator.openProfile(page.person)
     }
 
     Container {
         horizontalAlignment: HorizontalAlignment.Fill
         verticalAlignment: VerticalAlignment.Fill
-        background: Color.create(appSettings.colors.page)
-
-        Button {
-            visible: page.activePins.length > 0
-            horizontalAlignment: HorizontalAlignment.Fill
-            imageSource: "asset:///images/pin_action.png"
-            text: page.activePins.length === 1 ? Format.excerpt(page.activePins[0].text || qsTr("Załącznik"))
-                : qsTr("Przypięte wiadomości (%1)").arg(page.activePins.length)
-            onClicked: {
-                if (page.activePins.length === 1) {
-                    page.pinJump = page.activePins[0].id
-                    page.revealPin()
-                } else page.showPins()
-            }
-        }
+        layout: DockLayout {}
 
         Container {
             horizontalAlignment: HorizontalAlignment.Fill
-            layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-            layout: DockLayout {}
-            ListView {
-                id: timeline
-                property variant photos: page.photoPaths
-                property variant videoPosters: page.videoPosters
-                property variant chatPage: page
-                property variant appBridge: page.appBridge
-                property variant appearance: appSettings
-                property real bubbleWidth: Math.min(ui.du(72), frame.layoutFrame.width * 0.81 || ui.du(56))
+            verticalAlignment: VerticalAlignment.Fill
+            background: Color.create(appSettings.colors.page)
+            enabled: !page.panelKind
+            ChatSearch {
+                id: chatSearch
+                owner: page.owner
+                peer: page.peer
+                onMatchRequested: page.jumpToMessage(message)
+                onClosed: {
+                    page.highlightedMessage = 0
+                    if (page.visibleChat) page.focusComposer()
+                }
+            }
+
+            Button {
+                visible: page.activePins.length > 0
                 horizontalAlignment: HorizontalAlignment.Fill
-                verticalAlignment: VerticalAlignment.Fill
-                dataModel: ArrayDataModel { id: rows }
-                stickToEdgePolicy: ListViewStickToEdgePolicy.End
+                imageSource: "asset:///images/pin_action.png"
+                text: page.activePins.length === 1 ? Format.excerpt(page.activePins[0].text || qsTr("Załącznik"))
+                    : qsTr("Przypięte wiadomości (%1)").arg(page.activePins.length)
+                onClicked: page.showPins()
+            }
 
-                attachedObjects: [
-                    ListScrollStateHandler {
-                        id: scroll
-                        onFirstVisibleItemChanged: {
-                            page.prefetchPhotos()
-                            page.scheduleOlder()
+            Container {
+                horizontalAlignment: HorizontalAlignment.Fill
+                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                layout: DockLayout {}
+                ListView {
+                    id: timeline
+                    property variant photos: page.photoPaths
+                    property variant videoPosters: page.videoPosters
+                    property variant chatPage: page
+                    property variant appBridge: page.appBridge
+                    property variant appearance: appSettings
+                    property real bubbleWidth: frame.layoutFrame.width * 0.8 || ui.du(56)
+                    horizontalAlignment: HorizontalAlignment.Fill
+                    verticalAlignment: VerticalAlignment.Fill
+                    dataModel: ArrayDataModel { id: rows }
+                    // HyperBerry keeps index zero at the bottom, where new messages arrive.
+                    layout: StackListLayout { orientation: LayoutOrientation.BottomToTop }
+                    stickToEdgePolicy: ListViewStickToEdgePolicy.Beginning
+
+                    attachedObjects: [
+                        ListScrollStateHandler {
+                            id: scroll
+                            onFirstVisibleItemChanged: {
+                                page.prefetchPhotos()
+                                page.scheduleOlder()
+                            }
+                            onAtBeginningChanged: if (atBeginning) page.scheduleRead()
+                            onScrollingChanged: if (!scrolling) page.scheduleOlder()
+                            onAtEndChanged: if (atEnd) page.scheduleOlder()
+                        },
+                        LayoutUpdateHandler { id: frame }
+                    ]
+
+                    listItemComponents: ListItemComponent {
+                        type: ""
+                        MessageRow {
+                            id: item
+                            entry: ListItemData || ({})
+                            active: item.ListItem.active
+                            chat: item.ListItem.view ? item.ListItem.view.chatPage : null
+                            appBridge: item.ListItem.view ? item.ListItem.view.appBridge : null
+                            appearance: item.ListItem.view ? item.ListItem.view.appearance : null
+                            emojiStyle: chat && chat.navigator ? chat.navigator.emojiTextStyle : null
+                            photoPath: item.ListItem.view && entry.photo ? item.ListItem.view.photos[entry.photo] || "" : ""
+                            videoPoster: item.ListItem.view && entry.video ? item.ListItem.view.videoPosters[entry.video] || "" : ""
+                            bubbleWidth: item.ListItem.view ? item.ListItem.view.bubbleWidth : ui.du(56)
                         }
-                        onAtBeginningChanged: if (atBeginning) page.scheduleOlder()
-                        onScrollingChanged: if (!scrolling) page.scheduleOlder()
-                        onAtEndChanged: if (atEnd) page.scheduleRead()
-                    },
-                    LayoutUpdateHandler { id: frame }
-                ]
-
-                listItemComponents: ListItemComponent {
-                    type: ""
-                    MessageRow {
-                        id: item
-                        entry: ListItemData || ({})
-                        active: item.ListItem.active
-                        chat: item.ListItem.view ? item.ListItem.view.chatPage : null
-                        appBridge: item.ListItem.view ? item.ListItem.view.appBridge : null
-                        appearance: item.ListItem.view ? item.ListItem.view.appearance : null
-                        emojiStyle: chat && chat.navigator ? chat.navigator.emojiTextStyle : null
-                        photoPath: item.ListItem.view && entry.photo ? item.ListItem.view.photos[entry.photo] || "" : ""
-                        videoPoster: item.ListItem.view && entry.video ? item.ListItem.view.videoPosters[entry.video] || "" : ""
-                        bubbleWidth: item.ListItem.view ? item.ListItem.view.bubbleWidth : ui.du(56)
+                    }
+                    onTriggered: {
+                        var item = rows.data(indexPath)
+                        if (item && item.file) page.openFile(item)
                     }
                 }
-                onTriggered: {
-                    var item = rows.data(indexPath)
-                    if (item && item.file) page.openFile(item)
+                ActivityIndicator {
+                    running: !!page.historyId && page.requestedBefore > 0
+                    visible: running
+                    horizontalAlignment: HorizontalAlignment.Center
+                    verticalAlignment: VerticalAlignment.Top
+                    topMargin: ui.du(0.7)
+                    preferredWidth: ui.du(5)
+                    preferredHeight: ui.du(5)
+                    accessibility.name: qsTr("Wczytuję starsze wiadomości")
+                }
+                IconAction {
+                    visible: page.rowCount > 0 && (page.detachedHistory || !scroll.atBeginning)
+                    horizontalAlignment: HorizontalAlignment.Right
+                    verticalAlignment: VerticalAlignment.Bottom
+                    rightMargin: ui.du(1.5)
+                    bottomMargin: ui.du(1.1)
+                    emphasized: true
+                    size: ui.du(7)
+                    title: qsTr("Najnowsze wiadomości")
+                    icon: "asset:///images/bottom.png"
+                    onTriggered: page.showLatest()
+                }
+                Busy {
+                    running: !!page.historyId && !page.rowCount
+                    text: qsTr("Wczytuję rozmowę…")
+                }
+                Label {
+                    visible: !page.historyId && !page.rowCount && !page.historyError
+                    horizontalAlignment: HorizontalAlignment.Center
+                    verticalAlignment: VerticalAlignment.Center
+                    text: qsTr("Brak wiadomości")
+                    textStyle.fontSize: FontSize.PercentageValue
+                    textStyle.fontSizeValue: appSettings.textScale
+                    textStyle.color: Color.create(appSettings.colors.muted)
                 }
             }
-            ActivityIndicator {
-                running: !!page.historyId && page.requestedBefore > 0
-                visible: running
-                horizontalAlignment: HorizontalAlignment.Center
-                verticalAlignment: VerticalAlignment.Top
-                topMargin: ui.du(0.7)
-                preferredWidth: ui.du(5)
-                preferredHeight: ui.du(5)
-                accessibility.name: qsTr("Wczytuję starsze wiadomości")
-            }
-            IconAction {
-                visible: page.rowCount > 0 && !scroll.atEnd
-                horizontalAlignment: HorizontalAlignment.Right
-                verticalAlignment: VerticalAlignment.Bottom
-                rightMargin: ui.du(1.5)
-                bottomMargin: ui.du(1.1)
-                emphasized: true
-                size: ui.du(7)
-                title: qsTr("Najnowsze wiadomości")
-                icon: "asset:///images/bottom.png"
-                onTriggered: page.scrollTo(-1)
-            }
-            Busy {
-                running: !!page.historyId && !page.rowCount
-                text: qsTr("Wczytuję rozmowę…")
-            }
             Label {
-                visible: !page.historyId && !page.rowCount && !page.historyError
-                horizontalAlignment: HorizontalAlignment.Center
-                verticalAlignment: VerticalAlignment.Center
-                text: qsTr("Brak wiadomości")
+                visible: !!text
+                horizontalAlignment: HorizontalAlignment.Fill
+                leftMargin: ui.du(1.2)
+                rightMargin: ui.du(1.2)
+                topMargin: 0
+                bottomMargin: ui.du(0.35)
+                multiline: true
+                textFormat: TextFormat.Plain
+                text: page.historyError || (page.fileId ? qsTr("Zapisywanie załącznika…")
+                    : page.preparingPoster ? qsTr("Przygotowuję miniaturę filmu…")
+                    : page.sendId ? qsTr("Zapisywanie edycji…") : page.pendingPhoto ? (page.pendingPhoto.video ? qsTr("Wczytuję film…") : qsTr("Otwieram zdjęcie…")) : "")
                 textStyle.fontSize: FontSize.PercentageValue
-                textStyle.fontSizeValue: appSettings.textScale
+                textStyle.fontSizeValue: 0.8 * appSettings.textScale
+                textStyle.textAlign: TextAlign.Center
                 textStyle.color: Color.create(appSettings.colors.muted)
             }
-        }
-        Label {
-            visible: !!text
-            horizontalAlignment: HorizontalAlignment.Fill
-            leftMargin: ui.du(1.2)
-            rightMargin: ui.du(1.2)
-            topMargin: 0
-            bottomMargin: ui.du(0.35)
-            multiline: true
-            textFormat: TextFormat.Plain
-            text: page.historyError || (page.fileId ? qsTr("Zapisywanie załącznika…")
-                : page.preparingPoster ? qsTr("Przygotowuję miniaturę filmu…")
-                : page.sendId ? qsTr("Zapisywanie edycji…") : page.pendingPhoto ? (page.pendingPhoto.video ? qsTr("Wczytuję film…") : qsTr("Otwieram zdjęcie…")) : "")
-            textStyle.fontSize: FontSize.PercentageValue
-            textStyle.fontSizeValue: 0.8 * appSettings.textScale
-            textStyle.textAlign: TextAlign.Center
-            textStyle.color: Color.create(appSettings.colors.muted)
-        }
-        Container {
-            visible: !!page.reactionEntry && page.pickingEmoji
-            horizontalAlignment: HorizontalAlignment.Fill
-            leftPadding: ui.du(1.4)
-            background: Color.create(appSettings.colors.panel)
-            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
-            Label {
-                verticalAlignment: VerticalAlignment.Center
-                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-                text: qsTr("Wybierz reakcję")
-                textStyle.fontSize: FontSize.PercentageValue
-                textStyle.fontSizeValue: appSettings.textScale
-            }
-            Button {
-                visible: !!page.reactionEntry && !!page.reactionEntry.myReaction
-                text: qsTr("Usuń")
-                onClicked: page.pickEmoji(page.reactionEntry.myReaction)
-            }
-            Button {
-                text: "×"
-                accessibility.name: qsTr("Zamknij wybór reakcji")
-                onClicked: page.pickingEmoji = false
-            }
-        }
-
-        ControlDelegate {
-            id: posterCapture
-            source: "VideoPosterCapture.qml"
-            delegateActive: false
-            visible: false
-            onControlChanged: if (control) {
-                control.completed.connect(page.posterCaptureReady)
-                page.runPosterCapture()
-            }
-        }
-
-        ControlDelegate {
-            id: pickerSlot
-            source: "EmojiPicker.qml"
-            horizontalAlignment: HorizontalAlignment.Fill
-            visible: page.pickingEmoji
-            delegateActive: false
-            onControlChanged: if (control) {
-                control.modelActive = page.visibleChat && page.pickingEmoji
-                control.picked.connect(page.pickEmoji)
-            }
-        }
-        Container {
-            visible: !!page.quoteEntry
-            horizontalAlignment: HorizontalAlignment.Fill
-            leftPadding: ui.du(1.4)
-            background: Color.create(appSettings.colors.selected)
-            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
             Container {
-                verticalAlignment: VerticalAlignment.Center
-                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-                Label {
-                    text: page.quoteEntry && page.quoteEntry.own ? qsTr("Odpowiedź do siebie") : qsTr("Cytowana wiadomość")
-                    textStyle.fontSize: FontSize.PercentageValue
-                    textStyle.fontSizeValue: 0.8 * appSettings.textScale
-                    textStyle.color: Color.create(appSettings.colors.link)
-                    bottomMargin: 0
+                visible: !!page.videoUpload
+                horizontalAlignment: HorizontalAlignment.Fill
+                leftPadding: ui.du(1.4)
+                rightPadding: ui.du(1.4)
+                bottomPadding: ui.du(0.35)
+                Container {
+                    horizontalAlignment: HorizontalAlignment.Fill
+                    layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+                    Label {
+                        layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                        verticalAlignment: VerticalAlignment.Center
+                        multiline: true
+                        text: !page.videoUpload ? "" : page.cancellingVideo ? qsTr("Anuluję wysyłanie filmu…")
+                            : page.videoUpload.stage === "compressing" ? (page.videoUpload.total > 0
+                                ? qsTr("Kompresja filmu · %1%").arg(Math.floor(100 * page.videoUpload.sent / page.videoUpload.total))
+                                : qsTr("Kompresuję film…"))
+                            : page.videoUpload.total > 0 ? (page.videoUpload.stage === "uploadingOriginal"
+                                ? qsTr("Oryginał · %1 MB / %2 MB") : qsTr("Wysyłanie filmu · %1 MB / %2 MB"))
+                                .arg((page.videoUpload.sent / 1000000).toFixed(1))
+                                .arg((page.videoUpload.total / 1000000).toFixed(1))
+                            : qsTr("Przygotowuję film do wysłania…")
+                        textFormat: TextFormat.Plain
+                        textStyle.fontSize: FontSize.PercentageValue
+                        textStyle.fontSizeValue: 0.8 * appSettings.textScale
+                        textStyle.color: Color.create(appSettings.colors.muted)
+                    }
+                    Button {
+                        text: qsTr("Anuluj")
+                        enabled: !!page.videoRequest && !page.cancellingVideo
+                        onClicked: if (bridge.cancelVideo(page.videoRequest)) page.cancellingVideo = page.videoRequest
+                    }
                 }
-                Label {
-                    textFormat: TextFormat.Plain
-                    text: page.quoteEntry ? Format.excerpt(page.quoteEntry.original || page.quoteEntry.name) : ""
-                    textStyle.base: composer.emojiStyle
-                    textStyle.fontSize: FontSize.PercentageValue
-                    textStyle.fontSizeValue: 0.8 * appSettings.textScale
+                ProgressIndicator {
+                    horizontalAlignment: HorizontalAlignment.Fill
                     topMargin: 0
+                    bottomMargin: 0
+                    fromValue: 0
+                    toValue: 1
+                    value: page.videoUpload && page.videoUpload.total > 0
+                        ? page.videoUpload.sent / page.videoUpload.total : 0
                 }
             }
-            Button {
-                text: "×"
-                accessibility.name: qsTr("Usuń cytat")
-                onClicked: page.quoteEntry = null
+            Container {
+                visible: !!page.reactionEntry && page.pickingEmoji
+                horizontalAlignment: HorizontalAlignment.Fill
+                leftPadding: ui.du(1.4)
+                background: Color.create(appSettings.colors.panel)
+                layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+                Label {
+                    verticalAlignment: VerticalAlignment.Center
+                    layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                    text: qsTr("Wybierz reakcję")
+                    textStyle.fontSize: FontSize.PercentageValue
+                    textStyle.fontSizeValue: appSettings.textScale
+                }
+                Button {
+                    visible: !!page.reactionEntry && !!page.reactionEntry.myReaction
+                    text: qsTr("Usuń")
+                    onClicked: page.pickEmoji(page.reactionEntry.myReaction)
+                }
+                Button {
+                    text: "×"
+                    accessibility.name: qsTr("Zamknij wybór reakcji")
+                    onClicked: page.pickingEmoji = false
+                }
+            }
+
+            ControlDelegate {
+                id: posterCapture
+                source: "VideoPosterCapture.qml"
+                delegateActive: false
+                visible: false
+                onControlChanged: if (control) {
+                    control.completed.connect(page.posterCaptureReady)
+                    page.runPosterCapture()
+                }
+            }
+
+            ControlDelegate {
+                id: pickerSlot
+                source: "EmojiPicker.qml"
+                horizontalAlignment: HorizontalAlignment.Fill
+                visible: page.pickingEmoji
+                delegateActive: false
+                onControlChanged: if (control) {
+                    control.modelActive = page.visibleChat && page.pickingEmoji
+                    control.picked.connect(page.pickEmoji)
+                }
+            }
+            Container {
+                visible: !!page.quoteEntry
+                horizontalAlignment: HorizontalAlignment.Fill
+                leftPadding: ui.du(1.4)
+                background: Color.create(appSettings.colors.selected)
+                layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+                Container {
+                    verticalAlignment: VerticalAlignment.Center
+                    layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                    Label {
+                        text: page.quoteEntry && page.quoteEntry.own ? qsTr("Odpowiedź do siebie") : qsTr("Cytowana wiadomość")
+                        textStyle.fontSize: FontSize.PercentageValue
+                        textStyle.fontSizeValue: 0.8 * appSettings.textScale
+                        textStyle.color: Color.create(appSettings.colors.link)
+                        bottomMargin: 0
+                    }
+                    Label {
+                        textFormat: TextFormat.Plain
+                        text: page.quoteEntry ? Format.excerpt(page.quoteEntry.original || page.quoteEntry.name) : ""
+                        textStyle.base: composer.emojiStyle
+                        textStyle.fontSize: FontSize.PercentageValue
+                        textStyle.fontSizeValue: 0.8 * appSettings.textScale
+                        topMargin: 0
+                    }
+                }
+                Button {
+                    text: "×"
+                    accessibility.name: qsTr("Usuń cytat")
+                    onClicked: page.quoteEntry = null
+                }
+            }
+            Composer {
+                id: composer
+                emojiStyle: page.navigator ? page.navigator.emojiTextStyle : null
+                picking: page.pickingEmoji
+                attachment: page.staged
+                attachmentBusy: page.attachmentBusy
+                sending: page.sending
+                editing: !!page.editing
+                canSend: page.canSend
+                onToggleEmoji: page.pickingEmoji = !page.pickingEmoji
+                onDraftChanged: page.rememberDraft(value)
+                onPickFile: {
+                    if (!page.opened || page.attachmentBusy || pick.requestGeneration) return
+                    page.pickingEmoji = false
+                    pick.requestGeneration = page.conversationGeneration
+                    pick.open()
+                }
+                onClearFile: {
+                    if (page.editing) page.finishEdit()
+                    else page.staged = ""
+                }
+                onSubmit: page.send(openingEnter)
+                onOpenMenu: if (page.visibleChat && !page.panelKind) page.openActionMenu()
             }
         }
-        Composer {
-            id: composer
-            emojiStyle: page.navigator ? page.navigator.emojiTextStyle : null
-            picking: page.pickingEmoji
-            attachment: page.staged
-            sending: page.sending
-            editing: !!page.editing
-            canSend: page.canSend
-            onToggleEmoji: page.pickingEmoji = !page.pickingEmoji
-            onDraftChanged: page.rememberDraft(value)
-            onPickFile: {
-                if (!page.opened || pick.requestGeneration) return
-                page.pickingEmoji = false
-                pick.requestGeneration = page.conversationGeneration
-                pick.open()
-            }
-            onClearFile: {
-                if (page.editing) page.finishEdit()
-                else page.staged = ""
-            }
-            onSubmit: page.send()
-        }
+
     }
 
     attachedObjects: [
-        SystemListDialog {
-            id: pinDuration
-            property variant item
-            property int requestGeneration: 0
-            title: qsTr("Przypnij na")
-            confirmButton.label: qsTr("Przypnij")
-            cancelButton.label: qsTr("Anuluj")
-            onFinished: {
-                var current = page.opened && requestGeneration === page.conversationGeneration
-                requestGeneration = 0
-                if (current && value === SystemUiResult.ConfirmButtonSelection && selectedIndices.length)
-                    page.detail("pin", item, "", [86400, 604800, 2592000, 0][selectedIndices[0]])
+        ComponentDefinition {
+            id: pinnedRowDef
+            ChatPanelRow {
+                id: pinnedRow
+                property real messageId
+                property variant pin: page.pinFor(messageId)
+                visible: !!pin
+                title: pin ? Format.excerpt(pin.text || qsTr("Załącznik")) : ""
+                icon: "asset:///images/pin_action.png"
+                onTriggered: page.openPinnedMessage(pinnedRow.messageId)
             }
         },
-        SystemListDialog {
-            id: pinChooser
-            property variant itemsToShow: []
-            property int requestGeneration: 0
-            title: qsTr("Przypięte wiadomości")
-            confirmButton.label: ""
-            cancelButton.label: qsTr("Zamknij")
-            dismissOnSelection: true
-            onFinished: {
-                var current = page.opened && requestGeneration === page.conversationGeneration
-                requestGeneration = 0
-                if (current && value === SystemUiResult.ItemSelection && selectedIndices.length) {
-                    page.pinJump = itemsToShow[selectedIndices[0]].id
-                    page.revealPin()
+        AppDialog {
+            id: chatDialog
+            pageOpen: page.opened
+            title: page.panelKind === "video" ? qsTr("Jak wysłać film?")
+                : page.panelKind === "info" ? qsTr("Informacje o wiadomości")
+                : page.panelKind === "pinnedList" ? qsTr("Przypięte wiadomości")
+                : page.panelKind === "delete" ? qsTr("Usuń wiadomość")
+                : qsTr("Przypnij na")
+            message: page.panelKind === "delete"
+                ? (page.deletion.remote ? qsTr("Usunąć wiadomość u wszystkich w tej rozmowie?")
+                    : qsTr("Usunąć wiadomość z historii na tym BlackBerry?")) : ""
+            confirmText: page.panelKind === "video" ? qsTr("Wyślij film")
+                : page.panelKind === "pinDuration" ? qsTr("Przypnij")
+                : page.panelKind === "delete" ? qsTr("Usuń") : ""
+            confirmOnRight: page.panelKind === "video"
+            confirmEnabled: page.panelKind === "video" ? page.messageReady && page.stagedVideo && page.staged === page.videoChoicePath
+                : page.panelKind === "pinDuration" ? pinDurationChoice.selectedIndex > 0 && page.online && !page.changeId
+                : page.panelKind === "delete" && !page.changeId
+            closeText: confirmText ? qsTr("Anuluj") : qsTr("Zamknij")
+            onConfirmed: page.panelConfirmed = true
+            onClosed: page.panelClosed()
+            body: [
+                Container {
+                    visible: page.panelKind === "video"
+                    horizontalAlignment: HorizontalAlignment.Fill
+                    DropDown {
+                        id: compressionChoice
+                        horizontalAlignment: HorizontalAlignment.Fill
+                        title: qsTr("Kompresja")
+                        options: [
+                            Option { text: qsTr("Skompresuj film"); value: "compress"; selected: true },
+                            Option { text: qsTr("Wyślij bez kompresji"); value: "original" }
+                        ]
+                    }
+                    DropDown {
+                        id: videoQualityChoice
+                        horizontalAlignment: HorizontalAlignment.Fill
+                        visible: !!compressionChoice.selectedOption && compressionChoice.selectedOption.value === "compress"
+                        title: qsTr("Jakość wysyłanych filmów")
+                        options: [
+                            Option { text: qsTr("Standardowa"); value: "standard"; selected: true },
+                            Option { text: qsTr("Wysoka"); value: "high" }
+                        ]
+                    }
+                    DropDown {
+                        id: videoPreference
+                        horizontalAlignment: HorizontalAlignment.Fill
+                        title: qsTr("Kolejne filmy")
+                        options: [
+                            Option { text: qsTr("Pytaj za każdym razem"); value: "ask"; selected: true },
+                            Option { text: qsTr("Zapamiętaj mój wybór"); value: "remember" }
+                        ]
+                    }
+                },
+                Container {
+                    visible: page.panelKind === "info" && !!page.panelInfo
+                    horizontalAlignment: HorizontalAlignment.Fill
+                    ChatPanelRow {
+                        title: qsTr("Wysłano")
+                        detail: page.timestamp(page.panelInfo ? page.panelInfo.sent : 0)
+                        interactive: false
+                    }
+                    ChatPanelRow {
+                        visible: !!page.panelInfo && !page.panelInfo.own
+                        title: qsTr("Odebrano")
+                        detail: page.timestamp(page.panelInfo ? page.panelInfo.received : 0)
+                        interactive: false
+                    }
+                    ChatPanelRow {
+                        visible: !!page.panelInfo && page.panelInfo.own && page.peer !== page.owner
+                        title: qsTr("Potwierdzenie doręczenia")
+                        detail: page.timestamp(page.panelInfo ? page.panelInfo.delivered : 0)
+                        interactive: false
+                    }
+                    ChatPanelRow {
+                        visible: !!page.panelInfo && page.panelInfo.own && page.peer !== page.owner
+                        title: qsTr("Potwierdzenie odczytu")
+                        detail: page.timestamp(page.panelInfo ? page.panelInfo.read : 0)
+                        interactive: false
+                    }
+                },
+                Container {
+                    visible: page.panelKind === "pinnedList"
+                    horizontalAlignment: HorizontalAlignment.Fill
+                    Container {
+                        id: pinnedRows
+                        horizontalAlignment: HorizontalAlignment.Fill
+                    }
+                    ChatPanelRow {
+                        visible: !page.activePins.length
+                        title: qsTr("Brak przypiętych wiadomości.")
+                        interactive: false
+                    }
+                },
+                DropDown {
+                    id: pinDurationChoice
+                    visible: page.panelKind === "pinDuration"
+                    horizontalAlignment: HorizontalAlignment.Fill
+                    title: qsTr("Czas przypięcia")
+                    options: [
+                        Option { text: qsTr("Wybierz czas"); value: -1; selected: true },
+                        Option { text: qsTr("24 godziny"); value: 86400 },
+                        Option { text: qsTr("7 dni"); value: 604800 },
+                        Option { text: qsTr("30 dni"); value: 2592000 },
+                        Option { text: qsTr("Bezterminowo"); value: 0 }
+                    ]
                 }
-            }
+            ]
         },
         PollTimer { id: pinTime; interval: 5000; onTimeout: page.pinClock = Date.now() },
         PollTimer { id: readDelay; singleShot: true; interval: 250; onTimeout: page.markRead() },
@@ -983,40 +1286,24 @@ Page {
             interval: 0
             onTimeout: {
                 if (page.nextScroll === -1)
-                    timeline.scrollToPosition(ScrollPosition.End, ScrollAnimation.None)
-                else if (page.nextScroll >= 0) {
-                    var first = scroll.firstVisibleItem
-                    if (!page.preserveScrollOffset || !first.length || first[0] !== page.nextScroll)
-                        timeline.scrollToItem([page.nextScroll], ScrollAnimation.None)
-                }
+                    timeline.scrollToPosition(ScrollPosition.Beginning, ScrollAnimation.None)
+                else if (page.nextScroll >= 0)
+                    timeline.scrollToItem([page.nextScroll], ScrollAnimation.None)
                 page.nextScroll = -2
                 page.scheduleRead()
                 page.scheduleOlder()
-            }
-        },
-        SystemDialog {
-            id: confirmDelete
-            property int requestGeneration: 0
-            title: qsTr("Usuń wiadomość")
-            confirmButton.label: qsTr("Usuń")
-            cancelButton.label: qsTr("Anuluj")
-            onFinished: {
-                var current = page.opened && requestGeneration === page.conversationGeneration
-                requestGeneration = 0
-                if (current && value === SystemUiResult.ConfirmButtonSelection && !page.changeId)
-                    page.changeId = bridge.request(page.deletion.remote ? "deleteAll" : "deleteLocal",
-                        {owner:page.owner, peer:page.peer, message:page.deletion.message})
             }
         },
         FilePicker {
             id: pick
             property int requestGeneration: 0
             mode: FilePickerMode.Picker
-            title: qsTr("Dołącz plik do 90 MiB")
+            title: qsTr("Dołącz plik")
             type: FileType.Picture | FileType.Video | FileType.Music | FileType.Document | FileType.Other
             onPickerClosed: requestGeneration = 0
             onError: requestGeneration = 0
-            onFileSelected: if (page.opened && requestGeneration === page.conversationGeneration && selectedFiles.length)
+            onFileSelected: if (page.opened && !page.attachmentBusy &&
+                    requestGeneration === page.conversationGeneration && selectedFiles.length)
                 page.staged = selectedFiles[0]
         },
         FilePicker {

@@ -3,6 +3,7 @@ import bb.cascades 1.4
 Container {
     id: button
     property alias icon: glyph.imageSource
+    property string symbol
     property string title
     property real size: ui.du(9)
     property bool emphasized: false
@@ -22,6 +23,7 @@ Container {
 
     ImageView {
         id: glyph
+        visible: !button.symbol
         horizontalAlignment: HorizontalAlignment.Center
         verticalAlignment: VerticalAlignment.Center
         preferredWidth: button.size * 0.60
@@ -29,6 +31,13 @@ Container {
         scalingMethod: ScalingMethod.AspectFit
         loadEffect: ImageViewLoadEffect.None
         filterColor: button.emphasized && !button.focused ? Color.White : Color.create(appSettings.colors.text)
+    }
+    Label {
+        visible: !!button.symbol
+        horizontalAlignment: HorizontalAlignment.Center
+        verticalAlignment: VerticalAlignment.Center
+        text: button.symbol
+        textStyle.color: Color.create(appSettings.colors.text)
     }
     gestureHandlers: TapHandler {
         onTapped: if (button.enabled) button.triggered()

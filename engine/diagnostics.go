@@ -22,6 +22,7 @@ const serviceLogName = "service.log"
 const previousServiceLogName = "service.previous.log"
 const diagnosticsFolderMode = 0755
 const diagnosticsLogMode = 0644
+const privateDiagnosticsFolder = "diagnostics"
 
 type diagnosticsKey struct{}
 
@@ -30,30 +31,31 @@ type serviceDiagnostics struct {
 	dataDir string
 	shared  string
 	root    *os.Root
+	private bool
 }
 
-func openDiagnosticsFolder(shared string) *os.Root {
-	downloads, err := os.OpenRoot(filepath.Join(shared, "downloads"))
+func openDiagnosticsFolder(parent, name string, folderMode, logMode os.FileMode) *os.Root {
+	directory, err := os.OpenRoot(parent)
 	if err != nil {
 		return nil
 	}
-	defer downloads.Close()
-	_ = downloads.Mkdir("SignalBerry", diagnosticsFolderMode)
-	info, err := downloads.Lstat("SignalBerry")
+	defer directory.Close()
+	_ = directory.Mkdir(name, folderMode)
+	info, err := directory.Lstat(name)
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-	if info.Mode().Perm() != diagnosticsFolderMode {
-		_ = downloads.Chmod("SignalBerry", diagnosticsFolderMode)
+	if info.Mode().Perm() != folderMode {
+		_ = directory.Chmod(name, folderMode)
 	}
-	root, err := downloads.OpenRoot("SignalBerry")
+	root, err := directory.OpenRoot(name)
 	if err != nil {
 		return nil
 	}
 	for _, name := range []string{serviceLogName, previousServiceLogName} {
 		if info, err := root.Lstat(name); err == nil && info.Mode().IsRegular() &&
-			info.Mode().Perm() != diagnosticsLogMode {
-			_ = root.Chmod(name, diagnosticsLogMode)
+			info.Mode().Perm() != logMode {
+			_ = root.Chmod(name, logMode)
 		}
 	}
 	return root
@@ -71,6 +73,7 @@ func (d *serviceDiagnostics) close() {
 		_ = d.root.Close()
 		d.root = nil
 	}
+	d.private = false
 }
 
 func (d *serviceDiagnostics) write(format string, values ...any) {
@@ -81,37 +84,54 @@ func (d *serviceDiagnostics) write(format string, values ...any) {
 		d.close()
 		return
 	}
-	if d.root == nil {
-		d.root = openDiagnosticsFolder(d.shared)
-		if d.root == nil {
+	line := time.Now().UTC().Format(time.RFC3339Nano) + " " + fmt.Sprintf(format, values...) + "\n"
+	if d.private && d.root != nil {
+		if appendDiagnostic(d.root, line, 0600) {
 			return
 		}
+		d.close()
 	}
-	line := time.Now().UTC().Format(time.RFC3339Nano) + " " + fmt.Sprintf(format, values...) + "\n"
-	info, err := d.root.Lstat(serviceLogName)
+	if d.root == nil {
+		d.root = openDiagnosticsFolder(filepath.Join(d.shared, "downloads"), "SignalBerry", diagnosticsFolderMode, diagnosticsLogMode)
+	}
+	if d.root != nil && appendDiagnostic(d.root, line, diagnosticsLogMode) {
+		return
+	}
+	d.close()
+	d.root = openDiagnosticsFolder(d.dataDir, privateDiagnosticsFolder, 0700, 0600)
+	if d.root != nil {
+		d.private = true
+		appendDiagnostic(d.root, line, 0600)
+	}
+}
+
+func appendDiagnostic(root *os.Root, line string, mode os.FileMode) bool {
+	info, err := root.Lstat(serviceLogName)
 	setMode := errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return
+			return false
 		}
-		setMode = info.Mode().Perm() != diagnosticsLogMode
+		setMode = info.Mode().Perm() != mode
 		if info.Size()+int64(len(line)) > maxServiceLogSize {
-			if d.root.Rename(serviceLogName, previousServiceLogName) != nil {
-				return
+			if root.Rename(serviceLogName, previousServiceLogName) != nil {
+				return false
 			}
 			setMode = true
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return
+		return false
 	}
-	file, err := d.root.OpenFile(serviceLogName, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NONBLOCK, diagnosticsLogMode)
-	if err == nil {
-		if setMode {
-			_ = file.Chmod(diagnosticsLogMode)
-		}
-		_, _ = file.WriteString(line)
-		_ = file.Close()
+	file, err := root.OpenFile(serviceLogName, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NONBLOCK, mode)
+	if err != nil {
+		return false
 	}
+	defer file.Close()
+	if setMode {
+		_ = file.Chmod(mode)
+	}
+	_, err = file.WriteString(line)
+	return err == nil
 }
 
 // Underlying error text may contain request URLs, identifiers or filenames.

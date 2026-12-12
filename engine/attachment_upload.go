@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 
 	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
@@ -141,7 +142,19 @@ func (m *attachmentPrefixMAC) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func uploadAttachment(ctx context.Context, cli *signalmeow.Client, directory string, src *os.File, size int64, streaming bool) (*signalpb.AttachmentPointer, error) {
+// Retain the upload connection and credentials while the account session is locked.
+// Reconnecting can replace the client's socket while an attachment is being prepared.
+type attachmentConnection struct {
+	socket             *web.SignalWebsocket
+	username, password string
+}
+
+func snapshotAttachmentConnection(cli *signalmeow.Client) attachmentConnection {
+	username, password := cli.Store.BasicAuthCreds()
+	return attachmentConnection{socket: cli.AuthedWS, username: username, password: password}
+}
+
+func uploadAttachment(ctx context.Context, connection attachmentConnection, directory string, src *os.File, size int64, streaming bool, progress func(uploadProgress)) (*signalpb.AttachmentPointer, error) {
 	staged, err := os.CreateTemp(directory, "upload-")
 	if err != nil {
 		return nil, errors.New("Nie można przygotować pliku do wysłania.")
@@ -154,7 +167,7 @@ func uploadAttachment(ctx context.Context, cli *signalmeow.Client, directory str
 	if err != nil {
 		return nil, fmt.Errorf("Nie udało się zaszyfrować pliku: %w", err)
 	}
-	response, err := cli.AuthedWS.SendRequest(ctx, http.MethodGet,
+	response, err := connection.socket.SendRequest(ctx, http.MethodGet,
 		fmt.Sprintf("/v4/attachments/form/upload?uploadLength=%d", length), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("Nie udało się uzyskać adresu wysyłania z Signal: %w", err)
@@ -166,8 +179,7 @@ func uploadAttachment(ctx context.Context, cli *signalmeow.Client, directory str
 	if form.Key == "" {
 		return nil, errors.New("Signal nie zwrócił danych do wysłania załącznika.")
 	}
-	username, password := cli.Store.BasicAuthCreds()
-	if err = sendEncryptedAttachment(ctx, form, staged, length, username, password); err != nil {
+	if err = sendEncryptedAttachment(ctx, form, staged, length, size, connection.username, connection.password, progress); err != nil {
 		return nil, err
 	}
 	pointer.AttachmentIdentifier = &signalpb.AttachmentPointer_CdnKey{CdnKey: form.Key}
@@ -175,7 +187,24 @@ func uploadAttachment(ctx context.Context, cli *signalmeow.Client, directory str
 	return pointer, nil
 }
 
-func sendEncryptedAttachment(ctx context.Context, form attachmentUploadForm, body io.ReaderAt, length int64, username, password string) error {
+type attachmentProgress struct {
+	report                func(uploadProgress)
+	length, size, written int64
+	lastReport            time.Time
+}
+
+func (p *attachmentProgress) Write(data []byte) (int, error) {
+	p.written += int64(len(data))
+	now := time.Now()
+	if p.written == p.length || now.Sub(p.lastReport) >= 250*time.Millisecond {
+		// Report the attachment size, scaling out transport padding and authentication bytes.
+		p.report(uploadProgress{Stage: "uploading", Sent: p.written * p.size / p.length, Total: p.size})
+		p.lastReport = now
+	}
+	return len(data), nil
+}
+
+func sendEncryptedAttachment(ctx context.Context, form attachmentUploadForm, body io.ReaderAt, length, size int64, username, password string, progress func(uploadProgress)) error {
 	method, contentType, location := http.MethodPost, web.ContentTypeOffsetOctetStream, form.Location
 	if form.CDN != 3 {
 		if req, err := http.NewRequest(http.MethodPost, location, nil); err != nil || req.URL.Scheme != "https" || req.URL.Host == "" {
@@ -200,7 +229,11 @@ func sendEncryptedAttachment(ctx context.Context, form attachmentUploadForm, bod
 	}
 
 	getBody := func() (io.ReadCloser, error) {
-		return io.NopCloser(io.NewSectionReader(body, 0, length)), nil
+		var reader io.Reader = io.NewSectionReader(body, 0, length)
+		if progress != nil {
+			reader = io.TeeReader(reader, &attachmentProgress{report: progress, length: length, size: size, lastReport: time.Now()})
+		}
+		return io.NopCloser(reader), nil
 	}
 	reader, _ := getBody()
 	req, err := http.NewRequestWithContext(ctx, method, location, reader)
@@ -222,6 +255,9 @@ func sendEncryptedAttachment(ctx context.Context, form attachmentUploadForm, bod
 	req.Header.Set("Content-Type", string(contentType))
 	req.Header.Set("User-Agent", web.UserAgent)
 	req.Header.Set("X-Signal-Agent", web.SignalAgent)
+	if progress != nil {
+		progress(uploadProgress{Stage: "uploading", Total: size})
+	}
 	response, err := web.SignalUploadHTTPClient.Do(req)
 	web.CloseBody(response)
 	if err != nil {

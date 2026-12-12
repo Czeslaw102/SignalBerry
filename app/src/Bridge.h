@@ -28,11 +28,12 @@ public:
     Q_INVOKABLE QString captureVideoFrame(QObject *surface, const QSize &dimensions);
     Q_INVOKABLE void retirePage(QObject *page);
     Q_INVOKABLE void copyText(const QString &text);
-    Q_INVOKABLE QString messageDisplayText(const QString &text, int wrapRunLength, bool hardWrap) const;
+    Q_INVOKABLE QString messageDisplayText(const QString &text, int footerCells) const;
     Q_INVOKABLE QString draftText(const QString &owner, const QString &peer) const;
     Q_INVOKABLE void saveDraft(const QString &owner, const QString &peer, const QString &text);
     Q_INVOKABLE QString request(const QString &operation, QVariantMap arguments);
     Q_INVOKABLE QVariantMap queueMessage(const QVariantMap &arguments);
+    Q_INVOKABLE bool cancelVideo(const QString &id);
     Q_INVOKABLE void tracePage(const QString &stage, QObject *page, int depth);
     Q_INVOKABLE void traceModel(bool begin, int previous, int next, int preserved);
     Q_INVOKABLE QString exportLogs();
@@ -44,6 +45,7 @@ signals:
     void draftSent(QString owner, QString peer);
     void notificationOpened(QString owner, QString peer);
     void systemVideoError();
+    void uploadProgress(QString id, QVariantMap progress);
     void result(QString id, QString operation, QVariant data, QString error);
 private slots:
     void openSocket(QObject *socket);
