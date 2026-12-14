@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -25,15 +24,18 @@ import (
 )
 
 type status struct {
-	PID          int         `json:"pid,omitempty"`
-	State        string      `json:"state"`
-	QR           string      `json:"qr,omitempty"`
-	Notice       string      `json:"notice,omitempty"`
-	Owner        string      `json:"owner,omitempty"`
-	Revision     int64       `json:"revision"`
-	ReadReceipts bool        `json:"readReceipts,omitempty"`
-	CatchingUp   bool        `json:"catchingUp,omitempty"`
-	Preferences  preferences `json:"preferences"`
+	PID             int         `json:"pid,omitempty"`
+	State           string      `json:"state"`
+	QR              string      `json:"qr,omitempty"`
+	Notice          string      `json:"notice,omitempty"`
+	Owner           string      `json:"owner,omitempty"`
+	Revision        int64       `json:"revision"`
+	ReadReceipts    bool        `json:"readReceipts,omitempty"`
+	CatchingUp      bool        `json:"catchingUp,omitempty"`
+	AttachmentLimit int64       `json:"attachmentLimit"`
+	CallTest        bool        `json:"callTest,omitempty"`
+	Call            *callView   `json:"call,omitempty"`
+	Preferences     preferences `json:"preferences"`
 }
 type account struct {
 	ctx            context.Context
@@ -55,28 +57,37 @@ type account struct {
 	prefs          preferences
 	reads          readWorker
 	hubWake        chan struct{}
+	hubAlertMu     sync.Mutex
+	callHubAlerts  int
 	visiblePeer    string
 	visibleUntil   time.Time
 	lastForeground time.Time
 	resumeCheck    chan string
 	unlink         chan unlinkRequest
+	callProbe      *callProbe
+	groupRefresh   chan groupRefreshRequest
 }
 
 func openAccount(parent context.Context, dir, shared string) (*account, error) {
+	return openAccountWithCallProbe(parent, dir, shared, nil)
+}
+
+func openAccountWithCallProbe(parent context.Context, dir, shared string, probe *callProbe) (*account, error) {
 	u := url.URL{Scheme: "file", Path: filepath.Join(dir, "signal.db"), RawQuery: "_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000&_secure_delete=on"}
 	db, err := dbutil.NewWithDialect(u.String(), "sqlite3")
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(parent)
-	a := &account{ctx: ctx, cancel: cancel, dir: dir, db: db.RawDB, devices: store.NewStore(db, nil), shared: shared, hubWake: make(chan struct{}, 1), reads: readWorker{wake: make(chan struct{}, 1)}, resumeCheck: make(chan string, 1), state: status{State: "unlinked"}, transfer: semaphore.NewWeighted(1)}
+	a := &account{ctx: ctx, cancel: cancel, dir: dir, db: db.RawDB, devices: store.NewStore(db, nil), shared: shared, hubWake: make(chan struct{}, 1), reads: readWorker{wake: make(chan struct{}, 1)}, resumeCheck: make(chan string, 1), state: status{State: "unlinked"}, transfer: semaphore.NewWeighted(1), callProbe: probe, groupRefresh: make(chan groupRefreshRequest, 128)}
 	if err = a.initialize(); err != nil {
 		a.close()
 		return nil, err
 	}
-	a.wg.Add(2)
+	a.wg.Add(3)
 	go a.runNotifications()
 	go a.runReads()
+	go a.runGroupRefresh()
 	return a, nil
 }
 func (a *account) initialize() error {
@@ -138,7 +149,8 @@ func (a *account) start(d *store.Device) {
 	revoked := make(chan struct{}, 1)
 	drained := make(chan struct{}, 1)
 	unlink := make(chan unlinkRequest)
-	cli := signalmeow.NewClient(d, zerolog.Nop(), func(ev events.SignalEvent) bool {
+	var cli *signalmeow.Client
+	cli = signalmeow.NewClient(d, zerolog.Nop(), func(ev events.SignalEvent) bool {
 		switch e := ev.(type) {
 		case *events.LoggedOut:
 			select {
@@ -171,33 +183,13 @@ func (a *account) start(d *store.Device) {
 			}
 			a.changed()
 		case *events.ChatEvent:
-			peer, err := libsignalgo.ServiceIDFromString(e.Info.ChatID)
-			if err != nil || peer.IsEmpty() {
-				break
-			}
-			sender := e.Info.Sender.String()
-			switch m := e.Event.(type) {
-			case *signalpb.DataMessage:
-				if m.GetGroupV2() != nil {
-					break
-				}
-				inserted, err := a.recordIncoming(owner, peer.String(), sender, m)
-				if err != nil {
-					diagnose(a.ctx, "signal incoming message store failed error=%s", diagnosticError(err))
-					return false
-				}
-				if inserted || m.GetDelete() != nil || m.GetReaction() != nil || m.GetPinMessage() != nil || m.GetUnpinMessage() != nil {
-					a.changed()
-				}
-			case *signalpb.EditMessage:
-				if err := a.recordEdit(owner, peer.String(), sender, m); err != nil {
-					return false
-				}
-				a.changed()
-			}
+			return a.recordChatEventForClient(cli, owner, e, time.Now().UnixMilli())
 		}
 		return true
 	})
+	if a.callProbe != nil {
+		a.callProbe.attach(a, cli)
+	}
 	a.mu.Lock()
 	a.client = cli
 	a.unlink = unlink
@@ -208,6 +200,7 @@ func (a *account) start(d *store.Device) {
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
+		var lastAttachmentConfig time.Time
 		for a.ctx.Err() == nil {
 			ch, err := cli.StartReceiveLoops(a.ctx)
 			if err != nil {
@@ -223,7 +216,17 @@ func (a *account) start(d *store.Device) {
 						return
 					}
 				case resumeOwner := <-a.resumeCheck:
-					if resumeOwner == owner && check.reply == nil && a.canCheckReceive(owner) && cli.AuthedWS.IsConnected() {
+					if resumeOwner != owner || check.reply != nil {
+						continue
+					}
+					a.mu.Lock()
+					offline := a.state.Owner == owner && a.state.State == "offline"
+					a.mu.Unlock()
+					if offline {
+						auth := cli.AuthedWS.RetryConnect()
+						unauth := cli.UnauthedWS.RetryConnect()
+						diagnose(a.ctx, "signal ui resume while offline retry_advanced_auth=%t retry_advanced_unauth=%t", auth, unauth)
+					} else if a.canCheckReceive(owner) && cli.AuthedWS.IsConnected() {
 						check = checkReceiveConnection(a.ctx, cli.AuthedWS.SendRequest)
 					}
 				case probeErr := <-check.reply:
@@ -242,6 +245,7 @@ func (a *account) start(d *store.Device) {
 					// Contact sync can now run, once the queued messages have been handled.
 				case evt, ok := <-ch:
 					if !ok {
+						diagnose(a.ctx, "signal receive status channel closed")
 						ch = nil
 						continue
 					}
@@ -262,6 +266,10 @@ func (a *account) start(d *store.Device) {
 					a.mu.Unlock()
 					if evt.Event == signalmeow.SignalConnectionEventConnected {
 						a.wakeReads()
+						if time.Since(lastAttachmentConfig) >= time.Hour {
+							lastAttachmentConfig = time.Now()
+							go a.refreshAttachmentLimit(cli, cli.AuthedWS)
+						}
 					}
 				}
 				a.mu.Lock()
@@ -269,6 +277,7 @@ func (a *account) start(d *store.Device) {
 				a.mu.Unlock()
 				if ready && !requestedContacts {
 					requestedContacts = true
+					a.wg.Go(func() { a.refreshGroups(cli) })
 					_ = a.transfer.Acquire(context.Background(), 1)
 					ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 					cli.SendContactSyncRequest(ctx)
@@ -343,6 +352,17 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 		return nil, a.link()
 	}
 	switch r.Op {
+	case "callSignals", "callSignal":
+		return a.handleCallProbe(ctx, r)
+	case "startCallTest":
+		return a.startCallTest(ctx, r)
+	case "setCallAudio", "answerCall", "endCall", "dismissCallPrompt":
+		return a.handleCallAction(r)
+	case "missedCallOpened":
+		return true, a.handleMissedCallOpened(ctx, r)
+	case "hubRefreshActions":
+		a.wakeHub()
+		return true, nil
 	case "preference":
 		p, err := a.setPreference(ctx, r.Key, r.Value)
 		if err == nil && r.Key == "cacheMiB" {
@@ -367,7 +387,7 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 		defer a.transfer.Release(1)
 	default:
 		switch r.Op {
-		case "send", "download", "sync", "forward", "react", "pin", "unpin", "edit", "deleteAll", "deleteLocal", "safetyRefresh", "safetyVerify", "safetyClear":
+		case "send", "sync", "forward", "groupCreate", "groupChange", "groupJoin", "groupPollCreate", "groupPollVote", "groupPollClose", "react", "pin", "unpin", "edit", "deleteAll", "deleteLocal", "safetyRefresh", "safetyVerify", "safetyClear":
 			if !a.transfer.TryAcquire(1) {
 				return nil, errors.New("Trwa inna operacja. Spróbuj za chwilę.")
 			}
@@ -377,8 +397,15 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 	a.mu.Lock()
 	s, cli, unlink := a.state, a.client, a.unlink
 	a.mu.Unlock()
+	if s.AttachmentLimit == 0 {
+		s.AttachmentLimit = defaultUploadLimit
+	}
 	if r.Op == "status" {
 		s.PID = os.Getpid()
+		if a.callProbe != nil {
+			s.CallTest = true
+			s.Call = a.callProbe.view(cli)
+		}
 		s.Notice = r.Language.text(s.Notice)
 		a.setVisible(r)
 		s.Preferences = a.preferences()
@@ -392,6 +419,9 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 	}
 	if r.Op == "contacts" {
 		return a.contacts(ctx, cli, s.Owner)
+	}
+	if r.Op == "callHistory" {
+		return a.recentCalls(ctx, s.Owner, r.Before)
 	}
 	if r.Op == "history" {
 		return a.historyWindow(ctx, s.Owner, r.Peer, a.receiptRecipient(ctx, cli, r.Peer), r.Before, r.Floor, r.Around)
@@ -412,6 +442,9 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 		return changed, err
 	case "profile":
 		return a.ownProfile(ctx, cli, s.Owner, online), nil
+	case "groupPollInfo":
+		view, _, _, _, err := a.groupPoll(ctx, r)
+		return view, err
 	case "pins":
 		return a.pinned(ctx, s.Owner, r.Peer)
 	case "messageInfo":
@@ -434,35 +467,34 @@ func (a *account) handle(ctx context.Context, r command) (any, error) {
 	case "avatar":
 		return a.avatar(ctx, cli, r, online)
 	case "download":
-		return nil, a.download(ctx, s.Owner, r, online)
+		return a.download(ctx, s.Owner, r, online)
 	}
 	if !online && r.Op != "deleteLocal" {
 		return nil, errors.New("Brak połączenia z Signalem.")
 	}
 	switch r.Op {
+	case "groupPollCreate", "groupPollVote", "groupPollClose":
+		return a.sendGroupPoll(ctx, cli, r)
+	case "groupLinkPreview", "groupJoin":
+		return a.groupLinkCommand(ctx, cli, r)
+	case "groupCreate", "groupInfo", "groupChange":
+		return a.groupCommand(ctx, cli, r)
 	case "unlink":
 		return nil, requestUnlink(ctx, unlink)
 	case "sync":
 		cli.QueueStorageSync(a.ctx)
 		return nil, cli.SendContactSyncRequest(ctx)
 	case "send":
-		id, err := libsignalgo.ServiceIDFromString(r.Peer)
-		if err != nil || id.UUID == uuid.Nil {
-			return nil, fmt.Errorf("Nieprawidłowy odbiorca.")
-		}
-		return a.send(ctx, cli, id, r)
+		return a.send(ctx, cli, r, s.AttachmentLimit)
 	case "forward":
-		return nil, a.forward(ctx, cli, r)
+		return nil, a.forward(ctx, cli, r, s.AttachmentLimit)
 	case "react", "pin", "unpin", "edit", "deleteLocal", "deleteAll":
-		peer, err := libsignalgo.ServiceIDFromString(r.Peer)
-		if err != nil || peer.IsEmpty() {
-			return nil, errors.New("Nieprawidłowa rozmowa.")
-		}
+		var err error
 		switch r.Op {
 		case "react", "pin", "unpin":
-			err = a.sendDetail(ctx, cli, peer, r)
+			err = a.sendDetail(ctx, cli, r)
 		default:
-			err = a.messageAction(ctx, cli, peer, r)
+			err = a.messageAction(ctx, cli, r)
 		}
 		if err == nil {
 			a.changed()

@@ -18,6 +18,8 @@ class AppSettings : public QObject {
     Q_PROPERTY(bool twelveHourClock READ twelveHourClock WRITE setTwelveHourClock NOTIFY clockChanged)
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY appearanceChanged)
     Q_PROPERTY(bool enterSends READ enterSends WRITE setEnterSends NOTIFY enterSendsChanged)
+    Q_PROPERTY(QString youtubeLinkTarget READ youtubeLinkTarget WRITE setYoutubeLinkTarget NOTIFY youtubeLinkTargetChanged)
+    Q_PROPERTY(QString webLinkTarget READ webLinkTarget WRITE setWebLinkTarget NOTIFY webLinkTargetChanged)
     Q_PROPERTY(bool collectLogs READ collectLogs WRITE setCollectLogs NOTIFY collectLogsChanged)
     Q_PROPERTY(QString videoCompression READ videoCompression WRITE setVideoCompression NOTIFY videoCompressionChanged)
     Q_PROPERTY(QString videoQuality READ videoQuality WRITE setVideoQuality NOTIFY videoQualityChanged)
@@ -37,6 +39,8 @@ public:
     bool twelveHourClock() const;
     QVariantMap colors() const;
     bool enterSends() const;
+    QString youtubeLinkTarget() const;
+    QString webLinkTarget() const;
     bool collectLogs() const;
     QString videoCompression() const;
     QString videoQuality() const;
@@ -51,6 +55,8 @@ public:
     void setCompact(bool value);
     void setTwelveHourClock(bool value);
     void setEnterSends(bool value);
+    void setYoutubeLinkTarget(const QString &value);
+    void setWebLinkTarget(const QString &value);
     void setCollectLogs(bool value);
     void setVideoCompression(const QString &value);
     void setVideoQuality(const QString &value);
@@ -61,6 +67,8 @@ signals:
     void appearanceChanged();
     void clockChanged();
     void enterSendsChanged();
+    void youtubeLinkTargetChanged();
+    void webLinkTargetChanged();
     void collectLogsChanged();
     void videoCompressionChanged();
     void videoQualityChanged();

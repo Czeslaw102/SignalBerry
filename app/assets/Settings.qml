@@ -1,7 +1,7 @@
 // Settings groups adapted from HyperBerry by Andrea Faggin (GPL-3.0).
 import bb.cascades 1.4
 
-Page {
+CallPage {
     id: page
     property variant navigator
     property string settingsSection
@@ -57,7 +57,7 @@ Page {
                     description:qsTr("Profil, synchronizacja, odłączenie urządzenia")})
                 groups.append([
                     {section:"appearance", title:page.titleFor("appearance"), description:qsTr("Język, motyw, tekst i format czasu")},
-                    {section:"chats", title:page.titleFor("chats"), description:qsTr("Działanie klawisza Enter")},
+                    {section:"chats", title:page.titleFor("chats"), description:qsTr("Klawisz Enter i otwieranie linków")},
                     {section:"notifications", title:page.titleFor("notifications"), description:qsTr("Podgląd, alerty, uruchamianie po restarcie")},
                     {section:"storage", title:page.titleFor("storage"), description:qsTr("Filmy, miniatury, pamięć podręczna i diagnostyka")}
                 ])
@@ -148,6 +148,21 @@ Page {
                         checked: appSettings.enterSends
                         onChanged: if (page.ready) appSettings.enterSends = value
                     }
+                    LinkTargetPicker {
+                        title: qsTr("Otwieraj zwykłe linki w")
+                        available: page.ready && page.settingsSection === "chats"
+                        preferredTarget: appSettings.webLinkTarget
+                        apps: bridge.webApps
+                        onTargetChosen: appSettings.webLinkTarget = target
+                    }
+                    LinkTargetPicker {
+                        title: qsTr("Otwieraj linki YouTube w")
+                        youtube: true
+                        available: page.ready && page.settingsSection === "chats"
+                        preferredTarget: appSettings.youtubeLinkTarget
+                        apps: bridge.youtubeApps
+                        onTargetChosen: appSettings.youtubeLinkTarget = target
+                    }
                 }
 
                 Container {
@@ -183,8 +198,10 @@ Page {
                 }
 
                 Container {
+                    id: storageSettings
                     visible: page.settingsSection === "storage"
                     horizontalAlignment: HorizontalAlignment.Fill
+                    property real attachmentLimit: page.navigator ? Number(page.navigator.session.attachmentLimit || 0) : 0
                     DropDown {
                         title: qsTr("Wysyłanie filmów")
                         options: [
@@ -199,7 +216,9 @@ Page {
                         multiline: true
                         textStyle.color: Color.create(appSettings.colors.muted)
                         text: appSettings.videoCompression === "original"
-                            ? qsTr("Pomija kompresję. Maksymalny rozmiar filmu to 90 MiB.")
+                            ? (storageSettings.attachmentLimit > 0
+                                ? qsTr("Pomija kompresję. Limit Signala to około %1 MiB na plik.").arg((storageSettings.attachmentLimit / 1048576).toFixed(1))
+                                : qsTr("Pomija kompresję. Obowiązuje limit pliku Signala."))
                             : appSettings.videoCompression === "compress"
                             ? qsTr("Kompresja filmu może potrwać kilka minut.")
                             : qsTr("Wybierz kompresję lub oryginał przed wysłaniem filmu.")

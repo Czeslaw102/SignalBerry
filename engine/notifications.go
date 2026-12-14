@@ -20,6 +20,7 @@ type notification struct {
 	title, body string
 	sent        uint64
 	unread      int
+	callID      string
 }
 
 func previewLine(text string, limit int) string {
@@ -115,9 +116,9 @@ func (a *account) setVisible(r command) {
 	defer a.mu.Unlock()
 	if r.Visible && r.Owner != "" && a.state.Owner == r.Owner {
 		now := time.Now()
-		// BB10 can suspend the network while the socket still appears connected.
-		// A gap in UI updates is a reason to check it, not to close it.
-		if a.state.State == "online" && !a.lastForeground.IsZero() && now.Sub(a.lastForeground) > visibilityLease {
+		resumed := !a.lastForeground.IsZero() && now.Sub(a.lastForeground) > visibilityLease
+		firstOfflinePoll := a.lastForeground.IsZero() && a.state.State == "offline"
+		if resumed || firstOfflinePoll {
 			select {
 			case a.resumeCheck <- r.Owner:
 			default:
@@ -139,6 +140,7 @@ func (a *account) runNotifications() {
 		return
 	}
 	var registered string
+	var registeredLanguage language
 	var legacyCleared bool
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
@@ -163,16 +165,18 @@ func (a *account) runNotifications() {
 				continue
 			}
 			if !legacyCleared {
-				legacyCleared = clearLegacyAlerts()
+				legacyCleared = a.clearLegacyAlertsOutsideCalls()
 			}
 			var err error
-			if owner != registered {
+			lang := hubLanguage(a.dir)
+			if owner != registered || lang != registeredLanguage {
 				err = a.seedHub(a.ctx, owner)
 				if err == nil {
 					err = hub.send(a.ctx, "register", notification{owner: owner}, false)
 				}
 				if err == nil {
 					registered = owner
+					registeredLanguage = lang
 				}
 			}
 			if err == nil {
@@ -211,6 +215,27 @@ func (a *account) publishNextHubJob(hub *hubClient, owner string, cli *signalmeo
 		return nil
 	}
 	lang := hubLanguage(a.dir)
+	if peer, _, missed := strings.Cut(n.peer, missedCallKey); missed {
+		err = a.db.QueryRowContext(a.ctx, "SELECT sent,unread FROM hub_item WHERE owner=? AND peer=?",
+			n.owner, n.peer).Scan(&n.sent, &n.unread)
+		if errors.Is(err, sql.ErrNoRows) {
+			return a.finishHubJob(a.ctx, job, false)
+		}
+		if err != nil {
+			return err
+		}
+		n.sender, _ = uuid.Parse(strings.TrimPrefix(peer, "PNI:"))
+		n.title, n.body = lang.text("Nieznany rozmówca"), lang.text("Nieodebrane połączenie głosowe")
+		if !a.nameNotification(cli, n) {
+			return a.queueHubRemoval(a.ctx, n.owner, n.peer)
+		}
+		// The incoming call already alerted. The missed-call card stays in the Hub.
+		if err = hub.send(a.ctx, "post", *n, false); err != nil {
+			return err
+		}
+		a.clearHubAlertIfIdle(owner)
+		return a.finishHubJob(a.ctx, job, true)
+	}
 	if err = a.hubPreview(a.ctx, n, lang); errors.Is(err, sql.ErrNoRows) {
 		return a.finishHubJob(a.ctx, job, false)
 	}
@@ -219,6 +244,14 @@ func (a *account) publishNextHubJob(hub *hubClient, owner string, cli *signalmeo
 	}
 	if !a.nameNotification(cli, n) {
 		return a.finishHubJob(a.ctx, job, false)
+	}
+	if _, group := groupID(n.peer); group {
+		var title string
+		_ = a.db.QueryRowContext(a.ctx, "SELECT title FROM signalberry_group WHERE owner=? AND peer=?", n.owner, n.peer).Scan(&title)
+		if title = previewLine(title, 64); title != "" {
+			n.body = previewLine(n.title+" · "+n.body, 155)
+			n.title = title
+		}
 	}
 	n.unread, err = a.hubUnread(a.ctx, *n)
 	if err != nil {
@@ -249,11 +282,19 @@ func (a *account) publishNextHubJob(hub *hubClient, owner string, cli *signalmeo
 		mode = "post"
 	}
 	alert := job.alert && prefs.Alerts && !visible && n.unread > 0 && (!published || n.sent != lastSent)
-	if err = hub.send(a.ctx, mode, *n, alert); err != nil {
+	err = hub.send(a.ctx, mode, *n, alert)
+	if job.alert {
+		diagnose(a.ctx, "message hub mode=%s alert=%t visible=%t enabled=%t unread=%t error=%s",
+			mode, alert, visible, prefs.Alerts, n.unread > 0, diagnosticError(err))
+	}
+	if err != nil {
 		return err
 	}
 	if err = a.finishHubJob(a.ctx, job, true); err != nil {
 		return err
+	}
+	if alert {
+		a.wg.Go(func() { hub.checkMessageWake(a.ctx, *n) })
 	}
 	if n.unread == 0 && lastUnread > 0 {
 		a.clearHubAlertIfIdle(owner)
@@ -265,6 +306,13 @@ func (a *account) clearHubAlertIfIdle(owner string) {
 	var idle bool
 	if a.db.QueryRowContext(a.ctx, `SELECT NOT EXISTS(SELECT 1 FROM hub_item WHERE owner=?1 AND unread>0)
 		AND NOT EXISTS(SELECT 1 FROM hub_pending WHERE owner=?1 AND alert>0)`, owner).Scan(&idle) == nil && idle {
-		clearLegacyAlerts()
+		a.clearLegacyAlertsOutsideCalls()
 	}
+}
+
+func (a *account) clearLegacyAlertsOutsideCalls() bool {
+	a.hubAlertMu.Lock()
+	defer a.hubAlertMu.Unlock()
+	// This bulk operation can cancel effects while a live call is alerting.
+	return a.callHubAlerts == 0 && clearLegacyAlerts()
 }

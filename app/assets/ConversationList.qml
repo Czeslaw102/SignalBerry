@@ -14,11 +14,29 @@ ListView {
     property bool showHistory: true
     property bool showReadReceipts: !!navigator && !!navigator.session.readReceipts
     property int count: 0
+    property int modelRevision: 0
+    property bool updatingRows: false
     property variant today: new Date()
     signal picked(variant person)
 
+    function personAt(indexPath) {
+        if (!indexPath || indexPath.length !== 1) return null
+        var index = indexPath[0]
+        return index >= 0 && index < model.size() ? model.value(index) : null
+    }
+
     function acceptSearch() {
-        if (query.trim() && count) picked(model.value(0))
+        var person = query.trim() ? personAt([0]) : null
+        if (person) picked(person)
+    }
+
+    function samePerson(old, current) {
+        return old.name === current.name && old.phone === current.phone && old.last === current.last &&
+            old.avatar === current.avatar && old.draft === current.draft && old.preview === current.preview &&
+            old.lastFiles === current.lastFiles && old.lastDelivery === current.lastDelivery && old.lastOwn === current.lastOwn &&
+            old.group === current.group && old.groupState === current.groupState && old.groupAdmin === current.groupAdmin &&
+            old.selected === current.selected &&
+            (old.lastCall ? Format.callLabel(old.lastCall) : "") === (current.lastCall ? Format.callLabel(current.lastCall) : "")
     }
 
     function fill() {
@@ -31,29 +49,16 @@ ListView {
             if (historyOnly && !person.last && !draft) continue
             result.push(Format.withEntry(person, "draft", draft))
         }
-        var sameOrder = model.size() === result.length
-        for (var j = 0; sameOrder && j < result.length; ++j)
-            sameOrder = model.value(j).peer === result[j].peer
-        if (!sameOrder) {
-            model.clear()
-            if (result.length) model.append(result)
-        } else {
-            for (var k = 0; k < result.length; ++k) {
-                var old = model.value(k)
-                var current = result[k]
-                if (old.name !== current.name || old.phone !== current.phone || old.last !== current.last ||
-                        old.avatar !== current.avatar || old.draft !== current.draft || old.preview !== current.preview ||
-                        old.lastFiles !== current.lastFiles || old.lastDelivery !== current.lastDelivery || old.lastOwn !== current.lastOwn)
-                    model.replace(k, current)
-            }
-        }
+        updatingRows = true
+        if (Format.updateRows(model, result, "peer", samePerson)) modelRevision += 1
+        updatingRows = false
         count = result.length
         today = new Date()
         visibleAvatars()
     }
 
     function visibleAvatars() {
-        if (!canFetch || !list.visible || !visibleRows || !model) return
+        if (updatingRows || !canFetch || !list.visible || !visibleRows || !model) return
         var first = visibleRows.firstVisibleItem
         var start = first.length ? first[0] : 0
         var queue = []
@@ -81,7 +86,9 @@ ListView {
             property variant colors: appearance ? appearance.colors : null
             property bool compact: !!appearance && appearance.compact
             property int scale: appearance ? appearance.textScale : 100
-            property variant person: ListItemData || ({})
+            // Refresh recycled delegates from the same model used for selection.
+            property variant person: row.ListItem.view && row.ListItem.view.modelRevision > 0
+                ? (row.ListItem.view.personAt(row.ListItem.indexPath) || ({})) : ({})
             property bool showHistory: row.ListItem.view ? row.ListItem.view.showHistory : true
             horizontalAlignment: HorizontalAlignment.Fill
             background: row.ListItem.active ? Color.create(row.colors ? row.colors.selected : "#253C5A") : Color.Transparent
@@ -107,7 +114,7 @@ ListView {
                     verticalAlignment: VerticalAlignment.Center
                     layoutProperties: StackLayoutProperties { spaceQuota: 1 }
                     Label {
-                        text: row.person.name || ""
+                        text: (row.person.selected ? "✓  " : "") + (row.person.name || "")
                         textFormat: TextFormat.Plain
                         topMargin: 0
                         bottomMargin: 0
@@ -131,8 +138,8 @@ ListView {
                         Label {
                             id: preview
                             text: row.person.draft ? qsTr("Szkic: %1").arg(row.person.draft)
-                                : row.showHistory && row.person.last
-                                    ? Format.conversationPreview(row.person) : row.person.phone || ""
+                                : row.showHistory && row.person.groupState === "invited" ? qsTr("Zaproszenie do grupy")
+                                    : row.showHistory && row.person.last ? Format.conversationPreview(row.person) : row.person.phone || ""
                             textFormat: TextFormat.Plain
                             topMargin: 0
                             bottomMargin: 0
@@ -166,5 +173,8 @@ ListView {
             }
         }
     }
-    onTriggered: list.picked(model.data(indexPath))
+    onTriggered: {
+        var person = list.personAt(indexPath)
+        if (person) list.picked(person)
+    }
 }

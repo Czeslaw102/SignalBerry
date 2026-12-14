@@ -14,5 +14,12 @@ goqnx=${GOQNX:-go}
 mkdir -p "$root/build"
 cd "$root/engine"
 export CGO_LDFLAGS="-L$ffi ${CGO_LDFLAGS:-}"
-GOWORK="$root/engine/qnx.work" "$goqnx" build -buildvcs=false -trimpath -ldflags="-s -w" -o "$root/build/signalberryd" .
+stage=$(mktemp -d "${TMPDIR:-/tmp}/signalberry-engine.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+sh "$root/scripts/ports/prepare-mautrix-signal.sh" "$goqnx" "$stage/signal"
+cp qnx.work "$stage/go.work"
+cp qnx.work.sum "$stage/go.work.sum"
+"$goqnx" work edit -dropuse=. -use="$root/engine" -replace="go.mau.fi/mautrix-signal=$stage/signal" "$stage/go.work"
+GOWORK="$stage/go.work" "$goqnx" build -buildvcs=false -trimpath -ldflags="-s -w" -o "$root/build/signalberryd" .
 readelf -l "$root/build/signalberryd" | grep 'ldqnx'

@@ -61,7 +61,7 @@ func TestLargeAttachmentUsesSignalFormatAndBothUploadPaths(t *testing.T) {
 	ctx := context.Background()
 	plaintext := bytes.Repeat([]byte("film testowy\x00\xff"), 420000)
 	var ciphertext bytes.Buffer
-	pointer, length, err := encryptAttachment(ctx, &ciphertext, limitedAttachmentReader{bytes.NewReader(plaintext)}, int64(len(plaintext)), true)
+	pointer, length, err := encryptAttachment(ctx, &ciphertext, limitedAttachmentReader{bytes.NewReader(plaintext)}, int64(len(plaintext)), defaultUploadLimit, true)
 	if err != nil || length != int64(ciphertext.Len()) || pointer.GetSize() != uint32(len(plaintext)) {
 		t.Fatalf("stream encryption length = %d, error = %v", length, err)
 	}
@@ -150,9 +150,37 @@ func TestLargeAttachmentUsesSignalFormatAndBothUploadPaths(t *testing.T) {
 }
 
 func TestAttachmentStreamingRejectsTruncatedAndOversizeFiles(t *testing.T) {
-	for _, size := range []int64{6, maxUpload + 1} {
-		if _, _, err := encryptAttachment(context.Background(), io.Discard, bytes.NewReader([]byte("short")), size, false); err == nil {
+	for _, size := range []int64{6, defaultUploadLimit + 1} {
+		if _, _, err := encryptAttachment(context.Background(), io.Discard, bytes.NewReader([]byte("short")), size, defaultUploadLimit, false); err == nil {
 			t.Fatalf("accepted invalid attachment of declared size %d", size)
 		}
+	}
+}
+
+func TestSignalAttachmentLimitAccountsForPadding(t *testing.T) {
+	for _, tc := range []struct {
+		config    string
+		encrypted int64
+	}{
+		{`{"config":{"global.attachments.maxBytes":"209715200"}}`, 200 << 20},
+		{`{"config":{"global.attachments.maxBytes":104857600}}`, 100 << 20},
+	} {
+		limit := signalUploadLimit([]byte(tc.config))
+		_, lastAllowed := attachmentSizes(limit)
+		_, next := attachmentSizes(limit + 1)
+		if limit <= 0 || lastAllowed > tc.encrypted || next <= tc.encrypted {
+			t.Errorf("config %q: limit=%d, encrypted=%d, next=%d", tc.config, limit, lastAllowed, next)
+		}
+	}
+	for _, config := range []string{`{}`, `{"config":{"global.attachments.maxBytes":"bad"}}`, `{"config":{"global.attachments.maxBytes":"2147483648"}}`} {
+		if got := signalUploadLimit([]byte(config)); got != 0 {
+			t.Errorf("unexpected limit %d for %q", got, config)
+		}
+	}
+	ctx := context.Background()
+	pointer, length, err := encryptAttachment(ctx, io.Discard, limitedAttachmentReader{attachmentZeros{}},
+		defaultUploadLimit, defaultUploadLimit, true)
+	if err != nil || int64(pointer.GetSize()) != defaultUploadLimit || length > defaultAttachmentCiphertextLimit {
+		t.Fatalf("streaming at the new limit: bytes=%d, err=%v", length, err)
 	}
 }

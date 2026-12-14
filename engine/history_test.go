@@ -145,7 +145,7 @@ func TestConversationPreviewUsesLatestTimestampWithinAccount(t *testing.T) {
 	}
 }
 
-func TestHistoryUsesLocalEventOrderAcrossPages(t *testing.T) {
+func TestHistoryUsesSignalTimeForOutOfOrderBacklogAcrossPages(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	a, err := openAccount(ctx, dir, dir)
@@ -154,24 +154,24 @@ func TestHistoryUsesLocalEventOrderAcrossPages(t *testing.T) {
 	}
 	defer a.close()
 
-	add := func(sender string, sent uint64, received int64, body string) {
+	add := func(sender string, sent, server uint64, received int64, body string) {
 		t.Helper()
-		ok, err := a.recordAt("A", "P", sender, &signalpb.DataMessage{
+		ok, err := a.recordWithServerTime("A", "P", sender, &signalpb.DataMessage{
 			Timestamp: proto.Uint64(sent), Body: proto.String(body),
-		}, received)
+		}, received, server)
 		if err != nil || !ok {
 			t.Fatalf("record %s: %v", body, err)
 		}
 	}
-	add("P", 100, 100, "starsza")
-	add("P", 170, 185, "zaraz")
-	// The reply entered SQLite first. The sender's clock was also several
-	// seconds ahead of the recipient's, so neither row ID nor wire time work.
-	add("A", 180, 180, "pytanie")
-	add("P", 220, 190, "z zegarem do przodu")
+	add("P", 100, 100, 900, "starsza")
+	add("P", 170, 185, 901, "zaraz")
+	// Android sends the question at 180, but its transcript arrives much
+	// later. The peer's clock is also out of step with the server.
+	add("A", 180, 250, 902, "pytanie")
+	add("P", 220, 190, 903, "z zegarem do przodu")
 	for i := range 48 {
 		at := 300 + i
-		add("P", uint64(at), int64(at), fmt.Sprint(at))
+		add("P", uint64(at), uint64(at), int64(at)+900, fmt.Sprint(at))
 	}
 
 	newest, err := a.history(ctx, "A", "P", 0)
@@ -179,7 +179,7 @@ func TestHistoryUsesLocalEventOrderAcrossPages(t *testing.T) {
 		t.Fatalf("newest page has %d messages: %v", len(newest), err)
 	}
 	future, answer := newest[48], newest[49]
-	if answer.Text != "zaraz" || answer.DisplayAt != 170 ||
+	if answer.Text != "zaraz" || answer.DisplayAt != 185 ||
 		future.Sent != 220 || future.DisplayAt != 190 || future.UnreadAt != 220 {
 		t.Fatalf("incorrect ordering or timestamps: %+v %+v", future, answer)
 	}
@@ -219,7 +219,7 @@ func TestTimelineUpgradeKeepsLegacyMessages(t *testing.T) {
 	}
 	defer a.close()
 	got, err := a.history(ctx, "A", "P", 0)
-	if err != nil || len(got) != 2 || got[0].ID != 2 || got[1].ID != 1 || got[1].DisplayAt != 180 {
+	if err != nil || len(got) != 2 || got[0].ID != 1 || got[1].ID != 2 || got[0].DisplayAt != 180 {
 		t.Fatalf("legacy history = %+v, %v", got, err)
 	}
 }

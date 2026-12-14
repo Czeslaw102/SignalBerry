@@ -79,6 +79,14 @@
     <context>
         <name>Chat</name>
         <message>
+            <source>Nowa ankieta</source>
+            <translation>New poll</translation>
+        </message>
+        <message>
+            <source>Zaproszenie do grupy</source>
+            <translation>Group invitation</translation>
+        </message>
+        <message>
             <source>Brak przypiętych wiadomości.</source>
             <translation>No pinned messages.</translation>
         </message>
@@ -307,6 +315,10 @@
             <translation>Read confirmation</translation>
         </message>
         <message>
+            <source>Wczytywanie informacji…</source>
+            <translation>Loading message details…</translation>
+        </message>
+        <message>
             <source>Kompresja</source>
             <translation>Compression</translation>
         </message>
@@ -334,9 +346,45 @@
             <source>Wybierz czas</source>
             <translation>Choose a duration</translation>
         </message>
+        <message>
+            <source>Odczytano %1</source>
+            <translation>Read at %1</translation>
+        </message>
+        <message>
+            <source>Doręczono %1</source>
+            <translation>Delivered at %1</translation>
+        </message>
+        <message>
+            <source>Brak potwierdzenia</source>
+            <translation>No confirmation</translation>
+        </message>
+        <message>
+            <source>Potwierdzenia członków grupy</source>
+            <translation>Group member confirmations</translation>
+        </message>
+        <message>
+            <source>Brak dostępnych potwierdzeń.</source>
+            <translation>No confirmations available.</translation>
+        </message>
+        <message>
+            <source>Wstecz</source>
+            <translation>Back</translation>
+        </message>
+        <message>
+            <source>Dalej</source>
+            <translation>Next</translation>
+        </message>
+        <message>
+            <source>Nie udało się otworzyć okna wyboru pliku.</source>
+            <translation>Could not open the file picker.</translation>
+        </message>
     </context>
     <context>
         <name>ChatTitleBar</name>
+        <message>
+            <source>Połączenie głosowe</source>
+            <translation>Voice call</translation>
+        </message>
         <message>
             <source>Wróć</source>
             <translation>Back</translation>
@@ -435,6 +483,10 @@
     <context>
         <name>Contacts</name>
         <message>
+            <source>Nowe połączenie</source>
+            <translation>New call</translation>
+        </message>
+        <message>
             <source>Przekaż wiadomość</source>
             <translation>Forward message</translation>
         </message>
@@ -481,6 +533,10 @@
     </context>
     <context>
         <name>ConversationList</name>
+        <message>
+            <source>Zaproszenie do grupy</source>
+            <translation>Group invitation</translation>
+        </message>
         <message>
             <source>Szkic: %1</source>
             <translation>Draft: %1</translation>
@@ -558,6 +614,10 @@
     </context>
     <context>
         <name>MessageRow</name>
+        <message>
+            <source>Ankieta · dotknij, aby otworzyć</source>
+            <translation>Poll · tap to open</translation>
+        </message>
         <message>
             <source>Informacje</source>
             <translation>Info</translation>
@@ -788,8 +848,16 @@
             <translation>Language, theme, text and time format</translation>
         </message>
         <message>
-            <source>Działanie klawisza Enter</source>
-            <translation>Enter key behaviour</translation>
+            <source>Klawisz Enter i otwieranie linków</source>
+            <translation>Enter key and opening links</translation>
+        </message>
+        <message>
+            <source>Otwieraj linki YouTube w</source>
+            <translation>Open YouTube links in</translation>
+        </message>
+        <message>
+            <source>Otwieraj zwykłe linki w</source>
+            <translation>Open regular links in</translation>
         </message>
         <message>
             <source>Podgląd, alerty, uruchamianie po restarcie</source>
@@ -804,8 +872,12 @@
             <translation>Sending videos</translation>
         </message>
         <message>
-            <source>Pomija kompresję. Maksymalny rozmiar filmu to 90 MiB.</source>
-            <translation>Skips compression. Videos can be up to 90 MiB.</translation>
+            <source>Pomija kompresję. Limit Signala to około %1 MiB na plik.</source>
+            <translation>Skips compression. Signal's limit is about %1 MiB per file.</translation>
+        </message>
+        <message>
+            <source>Pomija kompresję. Obowiązuje limit pliku Signala.</source>
+            <translation>Skips compression. Signal's file size limit applies.</translation>
         </message>
         <message>
             <source>Jakość wysyłanych filmów</source>
@@ -992,7 +1064,50 @@
         </message>
     </context>
     <context>
+        <name>LinkTargetPicker</name>
+        <message>
+            <source>Tube (gdy jest dostępny)</source>
+            <translation>Tube (when available)</translation>
+        </message>
+        <message>
+            <source>Przeglądarka BlackBerry</source>
+            <translation>BlackBerry Browser</translation>
+        </message>
+        <message>
+            <source>Wybrana aplikacja (niedostępna)</source>
+            <translation>Selected app (unavailable)</translation>
+        </message>
+    </context>
+    <context>
         <name>main</name>
+        <message>
+            <source>Dołącz przez link</source>
+            <translation>Join via link</translation>
+        </message>
+        <message>
+            <source>Nowa grupa</source>
+            <translation>New group</translation>
+        </message>
+        <message>
+            <source>Połączenia</source>
+            <translation>Calls</translation>
+        </message>
+        <message>
+            <source>Nieznany rozmówca</source>
+            <translation>Unknown caller</translation>
+        </message>
+        <message>
+            <source>Kontakt jest zajęty.</source>
+            <translation>The contact is busy.</translation>
+        </message>
+        <message>
+            <source>Rozmówca zakończył połączenie.</source>
+            <translation>The contact ended the call.</translation>
+        </message>
+        <message>
+            <source>Upłynął czas na zestawienie połączenia.</source>
+            <translation>The connection attempt timed out.</translation>
+        </message>
         <message>
             <source>Profil</source>
             <translation>Profile</translation>
@@ -1004,6 +1119,10 @@
         <message>
             <source>BlackBerry nie otworzył filmu w odtwarzaczu systemowym.</source>
             <translation>BlackBerry could not open the video in the system player.</translation>
+        </message>
+        <message>
+            <source>Nie udało się otworzyć linku.</source>
+            <translation>Could not open the link.</translation>
         </message>
         <message>
             <source>Rozmowa z powiadomienia jest niedostępna.</source>
@@ -1073,9 +1192,57 @@
             <source>Brak rozmów</source>
             <translation>No chats</translation>
         </message>
+        <message>
+            <source>Zapisano plik.</source>
+            <translation>File saved.</translation>
+        </message>
+        <message>
+            <source>Zapisywanie załącznika…</source>
+            <translation>Saving attachment…</translation>
+        </message>
+        <message>
+            <source>Zapisano w albumie SignalBerry: %1</source>
+            <translation>Saved to the SignalBerry album: %1</translation>
+        </message>
     </context>
     <context>
         <name>Presentation</name>
+        <message>
+            <source>Nieodebrane połączenie</source>
+            <translation>Missed call</translation>
+        </message>
+        <message>
+            <source>Odrzucone połączenie</source>
+            <translation>Declined call</translation>
+        </message>
+        <message>
+            <source>Anulowane połączenie</source>
+            <translation>Canceled call</translation>
+        </message>
+        <message>
+            <source>Połączenie bez odpowiedzi</source>
+            <translation>Unanswered call</translation>
+        </message>
+        <message>
+            <source>Linia zajęta</source>
+            <translation>Line busy</translation>
+        </message>
+        <message>
+            <source>Nieudane połączenie</source>
+            <translation>Failed call</translation>
+        </message>
+        <message>
+            <source>Odebrano na innym urządzeniu</source>
+            <translation>Answered on another device</translation>
+        </message>
+        <message>
+            <source>Połączenie przychodzące</source>
+            <translation>Incoming call</translation>
+        </message>
+        <message>
+            <source>Połączenie wychodzące</source>
+            <translation>Outgoing call</translation>
+        </message>
         <message>
             <source>Załącznik</source>
             <translation>Attachment</translation>
@@ -1110,6 +1277,25 @@
         </message>
     </context>
     <context>
+        <name>CallsPage</name>
+        <message>
+            <source>Połączenia</source>
+            <translation>Calls</translation>
+        </message>
+        <message>
+            <source>Nowe połączenie</source>
+            <translation>New call</translation>
+        </message>
+        <message>
+            <source>Starsze połączenia</source>
+            <translation>Older calls</translation>
+        </message>
+        <message>
+            <source>Brak połączeń</source>
+            <translation>No calls yet</translation>
+        </message>
+    </context>
+    <context>
         <name>ChatSearch</name>
         <message>
             <source>Szukaj w rozmowie</source>
@@ -1141,6 +1327,498 @@
         <message>
             <source>Zamknij</source>
             <translation>Close</translation>
+        </message>
+    </context>
+    <context>
+        <name>CallBanner</name>
+        <message>
+            <source>Wróć do połączenia</source>
+            <translation>Return to call</translation>
+        </message>
+        <message>
+            <source>Połączenie przychodzące</source>
+            <translation>Incoming call</translation>
+        </message>
+        <message>
+            <source>Dzwonienie…</source>
+            <translation>Ringing…</translation>
+        </message>
+        <message>
+            <source>Łączenie…</source>
+            <translation>Connecting…</translation>
+        </message>
+    </context>
+    <context>
+        <name>CallScreen</name>
+        <message>
+            <source>Przychodzące połączenie głosowe</source>
+            <translation>Incoming voice call</translation>
+        </message>
+        <message>
+            <source>Napisz wiadomość</source>
+            <translation>Write a message</translation>
+        </message>
+        <message>
+            <source>Zwiń połączenie</source>
+            <translation>Minimize call</translation>
+        </message>
+        <message>
+            <source>Signal: połączenie głosowe</source>
+            <translation>Signal: voice call</translation>
+        </message>
+        <message>
+            <source>Łączenie…</source>
+            <translation>Connecting…</translation>
+        </message>
+        <message>
+            <source>Dzwonienie…</source>
+            <translation>Ringing…</translation>
+        </message>
+        <message>
+            <source>Głośnik</source>
+            <translation>Speaker</translation>
+        </message>
+        <message>
+            <source>Włącz mikrofon</source>
+            <translation>Unmute</translation>
+        </message>
+        <message>
+            <source>Wycisz mikrofon</source>
+            <translation>Mute</translation>
+        </message>
+        <message>
+            <source>Zakończ rozmowę</source>
+            <translation>End call</translation>
+        </message>
+    </context>
+    <context>
+        <name>CallSlider</name>
+        <message>
+            <source>Odbierz</source>
+            <translation>Answer</translation>
+        </message>
+        <message>
+            <source>Odrzuć</source>
+            <translation>Decline</translation>
+        </message>
+    </context>
+    <context>
+        <name>GroupProfile</name>
+        <message>
+            <source>Zablokować %1 w grupie?</source>
+            <translation>Block %1 in this group?</translation>
+        </message>
+        <message>
+            <source>Zablokuj w grupie</source>
+            <translation>Block in group</translation>
+        </message>
+        <message>
+            <source>Administrator</source>
+            <translation>Admin</translation>
+        </message>
+        <message>
+            <source>Anuluj</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Anuluj prośbę</source>
+            <translation>Cancel request</translation>
+        </message>
+        <message>
+            <source>Cofnij zaproszenie</source>
+            <translation>Revoke invitation</translation>
+        </message>
+        <message>
+            <source>Czekasz na zgodę administratora.</source>
+            <translation>Waiting for an admin to approve your request.</translation>
+        </message>
+        <message>
+            <source>Członek</source>
+            <translation>Member</translation>
+        </message>
+        <message>
+            <source>Członkowie i zaproszenia</source>
+            <translation>Members and invitations</translation>
+        </message>
+        <message>
+            <source>Dodaj członków</source>
+            <translation>Add members</translation>
+        </message>
+        <message>
+            <source>Dołącz</source>
+            <translation>Join</translation>
+        </message>
+        <message>
+            <source>Informacje o grupie</source>
+            <translation>Group info</translation>
+        </message>
+        <message>
+            <source>Każdy z linkiem</source>
+            <translation>Anyone with the link</translation>
+        </message>
+        <message>
+            <source>Kod QR grupy</source>
+            <translation>Group QR code</translation>
+        </message>
+        <message>
+            <source>Kopiuj link do grupy</source>
+            <translation>Copy group link</translation>
+        </message>
+        <message>
+            <source>Link do grupy</source>
+            <translation>Group link</translation>
+        </message>
+        <message>
+            <source>Masz zaproszenie do tej grupy.</source>
+            <translation>You have an invitation to this group.</translation>
+        </message>
+        <message>
+            <source>Nadaj uprawnienia administratora</source>
+            <translation>Make admin</translation>
+        </message>
+        <message>
+            <source>Nazwa grupy</source>
+            <translation>Group name</translation>
+        </message>
+        <message>
+            <source>Nie należysz do tej grupy.</source>
+            <translation>You aren't a member of this group.</translation>
+        </message>
+        <message>
+            <source>Odbierz uprawnienia administratora</source>
+            <translation>Remove as admin</translation>
+        </message>
+        <message>
+            <source>Odblokuj w grupie</source>
+            <translation>Unblock in group</translation>
+        </message>
+        <message>
+            <source>Odrzuć</source>
+            <translation>Decline</translation>
+        </message>
+        <message>
+            <source>Odrzuć prośbę</source>
+            <translation>Decline request</translation>
+        </message>
+        <message>
+            <source>Odśwież</source>
+            <translation>Refresh</translation>
+        </message>
+        <message>
+            <source>Opis grupy</source>
+            <translation>Group description</translation>
+        </message>
+        <message>
+            <source>Opuścić tę grupę?</source>
+            <translation>Leave this group?</translation>
+        </message>
+        <message>
+            <source>Opuść grupę</source>
+            <translation>Leave group</translation>
+        </message>
+        <message>
+            <source>Oznacz w czacie</source>
+            <translation>Mention in chat</translation>
+        </message>
+        <message>
+            <source>Pokaż kod QR</source>
+            <translation>Show QR code</translation>
+        </message>
+        <message>
+            <source>Potwierdź</source>
+            <translation>Confirm</translation>
+        </message>
+        <message>
+            <source>Potwierdź zmianę</source>
+            <translation>Confirm change</translation>
+        </message>
+        <message>
+            <source>Prośba o dołączenie</source>
+            <translation>Join request</translation>
+        </message>
+        <message>
+            <source>Tylko administratorzy mogą dodawać członków</source>
+            <translation>Only admins can add members</translation>
+        </message>
+        <message>
+            <source>Tylko administratorzy mogą pisać</source>
+            <translation>Only admins can send messages</translation>
+        </message>
+        <message>
+            <source>Tylko administratorzy mogą zmieniać informacje</source>
+            <translation>Only admins can edit group info</translation>
+        </message>
+        <message>
+            <source>Uprawnienia grupy</source>
+            <translation>Group permissions</translation>
+        </message>
+        <message>
+            <source>Usunąć lub cofnąć zaproszenie dla %1?</source>
+            <translation>Remove %1 or revoke their invitation?</translation>
+        </message>
+        <message>
+            <source>Usuń z grupy</source>
+            <translation>Remove from group</translation>
+        </message>
+        <message>
+            <source>Usuń zdjęcie</source>
+            <translation>Remove photo</translation>
+        </message>
+        <message>
+            <source>Wymagana zgoda administratora</source>
+            <translation>Require admin approval</translation>
+        </message>
+        <message>
+            <source>Wyłączony</source>
+            <translation>Off</translation>
+        </message>
+        <message>
+            <source>Zaakceptuj prośbę</source>
+            <translation>Approve request</translation>
+        </message>
+        <message>
+            <source>Zablokowany w grupie</source>
+            <translation>Blocked in group</translation>
+        </message>
+        <message>
+            <source>Zamknij</source>
+            <translation>Close</translation>
+        </message>
+        <message>
+            <source>Zapisz nazwę i opis</source>
+            <translation>Save name and description</translation>
+        </message>
+        <message>
+            <source>Zapisz uprawnienia</source>
+            <translation>Save permissions</translation>
+        </message>
+        <message>
+            <source>Zapisz ustawienie linku</source>
+            <translation>Save link setting</translation>
+        </message>
+        <message>
+            <source>Zaproszenie wysłane</source>
+            <translation>Invitation sent</translation>
+        </message>
+        <message>
+            <source>Zmień zdjęcie</source>
+            <translation>Change photo</translation>
+        </message>
+        <message>
+            <source>Zresetuj link</source>
+            <translation>Reset link</translation>
+        </message>
+    </context>
+    <context>
+        <name>GroupPicker</name>
+        <message>
+            <source>Dodaj członków</source>
+            <translation>Add members</translation>
+        </message>
+        <message>
+            <source>Nazwa grupy</source>
+            <translation>Group name</translation>
+        </message>
+        <message>
+            <source>Nowa grupa</source>
+            <translation>New group</translation>
+        </message>
+        <message>
+            <source>Szukaj kontaktu</source>
+            <translation>Search contacts</translation>
+        </message>
+        <message>
+            <source>Utwórz</source>
+            <translation>Create</translation>
+        </message>
+        <message>
+            <source>Wybrano: %1</source>
+            <translation>Selected: %1</translation>
+        </message>
+        <message>
+            <source>Zaproś</source>
+            <translation>Invite</translation>
+        </message>
+    </context>
+    <context>
+        <name>GroupJoin</name>
+        <message>
+            <source>Czekasz na zgodę administratora.</source>
+            <translation>Waiting for an admin to approve your request.</translation>
+        </message>
+        <message>
+            <source>Dołącz</source>
+            <translation>Join</translation>
+        </message>
+        <message>
+            <source>Dołącz przez link</source>
+            <translation>Join via link</translation>
+        </message>
+        <message>
+            <source>Poproś o dołączenie</source>
+            <translation>Request to join</translation>
+        </message>
+        <message>
+            <source>Sprawdź zaproszenie</source>
+            <translation>Review invitation</translation>
+        </message>
+        <message>
+            <source>Wklej link do grupy Signal</source>
+            <translation>Paste a Signal group link</translation>
+        </message>
+    </context>
+    <context>
+        <name>GroupPoll</name>
+        <message>
+            <source>Ankieta</source>
+            <translation>Poll</translation>
+        </message>
+        <message>
+            <source>Głosowanie zakończone</source>
+            <translation>Voting closed</translation>
+        </message>
+        <message>
+            <source>Głosy: %1</source>
+            <translation>Votes: %1</translation>
+        </message>
+        <message>
+            <source>Każda odpowiedź w osobnym wierszu</source>
+            <translation>One option per line</translation>
+        </message>
+        <message>
+            <source>Nowa ankieta</source>
+            <translation>New poll</translation>
+        </message>
+        <message>
+            <source>Pytanie</source>
+            <translation>Question</translation>
+        </message>
+        <message>
+            <source>Utwórz</source>
+            <translation>Create</translation>
+        </message>
+        <message>
+            <source>Zakończ</source>
+            <translation>End</translation>
+        </message>
+        <message>
+            <source>Zakończ ankietę</source>
+            <translation>End poll</translation>
+        </message>
+        <message>
+            <source>Zakończyć głosowanie w tej ankiecie?</source>
+            <translation>End voting in this poll?</translation>
+        </message>
+        <message>
+            <source>Zapisz głos</source>
+            <translation>Save vote</translation>
+        </message>
+        <message>
+            <source>Zezwól na wiele odpowiedzi</source>
+            <translation>Allow multiple answers</translation>
+        </message>
+    </context>
+    <context>
+        <name>GroupEventRow</name>
+        <message>
+            <source>Ty</source>
+            <translation>You</translation>
+        </message>
+        <message>
+            <source>Nieznany członek grupy</source>
+            <translation>Unknown group member</translation>
+        </message>
+        <message>
+            <source>Grupa utworzona przez %1.</source>
+            <translation>Group created by %1.</translation>
+        </message>
+        <message>
+            <source>%1 dodaje do grupy: %2.</source>
+            <translation>%1 added %2 to the group.</translation>
+        </message>
+        <message>
+            <source>%1 dołącza do grupy.</source>
+            <translation>%1 joined the group.</translation>
+        </message>
+        <message>
+            <source>%1 usuwa z grupy: %2.</source>
+            <translation>%1 removed %2 from the group.</translation>
+        </message>
+        <message>
+            <source>%1 opuszcza grupę.</source>
+            <translation>%1 left the group.</translation>
+        </message>
+        <message>
+            <source>%1 zaprasza do grupy: %2.</source>
+            <translation>%1 invited %2 to the group.</translation>
+        </message>
+        <message>
+            <source>%1 cofa zaproszenie dla %2.</source>
+            <translation>%1 revoked the invitation for %2.</translation>
+        </message>
+        <message>
+            <source>%1 odrzuca zaproszenie do grupy.</source>
+            <translation>%1 declined the group invitation.</translation>
+        </message>
+        <message>
+            <source>%1 prosi o dołączenie do grupy.</source>
+            <translation>%1 requested to join the group.</translation>
+        </message>
+        <message>
+            <source>%1 odrzuca prośbę o dołączenie od %2.</source>
+            <translation>%1 declined the join request from %2.</translation>
+        </message>
+        <message>
+            <source>%1 wycofuje prośbę o dołączenie.</source>
+            <translation>%1 withdrew their join request.</translation>
+        </message>
+        <message>
+            <source>%1 zatwierdza dołączenie do grupy: %2.</source>
+            <translation>%1 approved the join request from %2.</translation>
+        </message>
+        <message>
+            <source>%1 nadaje uprawnienia administratora: %2.</source>
+            <translation>%1 made %2 a group admin.</translation>
+        </message>
+        <message>
+            <source>%1 odbiera uprawnienia administratora: %2.</source>
+            <translation>%1 removed admin privileges from %2.</translation>
+        </message>
+        <message>
+            <source>%1 zmienia nazwę grupy na „%2”.</source>
+            <translation>%1 changed the group name to “%2”.</translation>
+        </message>
+        <message>
+            <source>%1 zmienia zdjęcie grupy.</source>
+            <translation>%1 changed the group photo.</translation>
+        </message>
+        <message>
+            <source>%1 usuwa zdjęcie grupy.</source>
+            <translation>%1 removed the group photo.</translation>
+        </message>
+        <message>
+            <source>%1 zmienia opis grupy.</source>
+            <translation>%1 changed the group description.</translation>
+        </message>
+        <message>
+            <source>%1 zmienia ustawienia znikających wiadomości.</source>
+            <translation>%1 changed the disappearing message settings.</translation>
+        </message>
+        <message>
+            <source>%1 zmienia uprawnienia grupy.</source>
+            <translation>%1 changed the group permissions.</translation>
+        </message>
+        <message>
+            <source>%1 zmienia link z zaproszeniem do grupy.</source>
+            <translation>%1 changed the group invite link.</translation>
+        </message>
+        <message>
+            <source>%1 zamyka grupę.</source>
+            <translation>%1 closed the group.</translation>
+        </message>
+        <message>
+            <source>Zaktualizowano grupę.</source>
+            <translation>Group updated.</translation>
         </message>
     </context>
 </TS>

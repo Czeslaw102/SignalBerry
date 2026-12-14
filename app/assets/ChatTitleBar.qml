@@ -7,8 +7,11 @@ TitleBar {
     property string status
     property string avatarPath
     property variant appBridge: null
+    property bool showCallTest: false
+    property bool canCallTest: false
     signal back()
     signal profileRequested()
+    signal callTestRequested()
 
     kind: TitleBarKind.FreeForm
     scrollBehavior: TitleBarScrollBehavior.Sticky
@@ -68,6 +71,14 @@ TitleBar {
                     name: bar.person ? bar.person.name : ""
                     peer: bar.person ? bar.person.peer : ""
                 }
+            }
+            IconAction {
+                visible: bar.showCallTest
+                enabled: bar.canCallTest
+                title: qsTr("Połączenie głosowe")
+                icon: "file:///usr/share/icons/ic_phone.png"
+                size: ui.du(7.4)
+                onTriggered: bar.callTestRequested()
             }
         }
     }

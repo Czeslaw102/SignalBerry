@@ -100,6 +100,7 @@ func (a *account) photo(ctx context.Context, r command, online bool) (string, er
 	defer os.Remove(f.Name())
 	_, err = signalmeow.DownloadAttachmentWithPointer(ctx, p, nil, f)
 	if err = errors.Join(err, f.Close()); err != nil {
+		diagnose(ctx, "signal photo download failed cdn=%d error=%s", p.GetCdnNumber(), diagnosticError(err))
 		return "", err
 	}
 	a.photoCommit.Lock()

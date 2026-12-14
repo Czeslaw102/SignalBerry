@@ -42,6 +42,14 @@ docker run --rm --network none \
     qcc -Vgcc_ntoarmv7le -s -Wl,-rpath-link,"$QNX_TARGET/armle-v7/usr/lib/qt4/lib" \
         -o signalberry-hub.tmp obj/HubNotify.o -lunifieddatasourcec
     mv signalberry-hub.tmp signalberry-hub
+    moc /src/app/src/CallPreview.cpp -o CallPreview.moc
+    qcc -Vgcc_ntoarmv7le -lang-c++ -c -Wall -I. -I"$QNX_TARGET/usr/include/bb1" \
+        -I"$QNX_TARGET/usr/include/qt4" -I"$QNX_TARGET/usr/include/qt4/QtCore" \
+        -o obj/CallPreview.o /src/app/src/CallPreview.cpp
+    qcc -Vgcc_ntoarmv7le -lang-c++ -s \
+        -L"$QNX_TARGET/armle-v7/usr/lib/qt4/lib" -Wl,-rpath-link,"$QNX_TARGET/armle-v7/usr/lib/qt4/lib" \
+        -o signalberry-call-preview.tmp obj/CallPreview.o -lbbplatform -lbbdevice -lbbsystem -lbb -lQtCore
+    mv signalberry-call-preview.tmp signalberry-call-preview
     for source in video-openmax-main video-openmax-probe video-openmax-codec video-openmax-transcode; do
         qcc -Vgcc_ntoarmv7le -std=c99 -O2 -Wall -I/src/omxil -I/src/app/src -I/src/ffmpeg-obj -I/src/ffmpeg \
             -c -o "obj/$source.o" "/src/scripts/$source.c"

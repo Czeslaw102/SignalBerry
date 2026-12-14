@@ -1,0 +1,50 @@
+--- a/pkg/signalmeow/client.go
++++ b/pkg/signalmeow/client.go
+@@ -62,7 +62,8 @@
+ 	loopCancel context.CancelFunc
+ 	loopWg     sync.WaitGroup
+ 
+-	EventHandler func(events.SignalEvent) bool
++	EventHandler      func(events.SignalEvent) bool
++	callSignalHandler func(libsignalgo.ServiceID, uint32, uint64, uint64, *signalpb.CallMessage)
+ 
+ 	storageAuthLock sync.Mutex
+ 	storageAuth     *basicExpiringCredentials
+--- a/pkg/signalmeow/receiving.go
++++ b/pkg/signalmeow/receiving.go
+@@ -671,6 +671,14 @@
+ 			})
+ 		}
+ 	case *signalpb.Content_CallMessage:
++		if err == nil && !isBlocked && cli.callSignalHandler != nil && content.CallMessage != nil &&
++			destinationServiceID == cli.Store.ACIServiceID() {
++			target := content.CallMessage.GetDestinationDeviceId()
++			if target == 0 || target == uint32(cli.Store.DeviceID) {
++				cli.callSignalHandler(theirServiceID, uint32(deviceID), envelope.GetClientTimestamp(),
++					envelope.GetServerTimestamp(), content.CallMessage)
++			}
++		}
+ 		if !isBlocked && (content.CallMessage.Offer != nil || (content.CallMessage.Hangup != nil && content.CallMessage.Hangup.GetType() != signalpb.CallMessage_Hangup_HANGUP_ACCEPTED)) {
+ 			handlerSuccess = cli.handleEvent(&events.Call{
+ 				Info: events.MessageInfo{
+--- a/pkg/signalmeow/sending.go
++++ b/pkg/signalmeow/sending.go
+@@ -889,6 +889,18 @@
+ 	default:
+ 		return libsignalgo.UnidentifiedSenderMessageContentHintDefault
+ 	}
++}
++
++// SetCallSignalHandler registers a direct signalling observer before the receive loop starts.
++func (cli *Client) SetCallSignalHandler(handler func(libsignalgo.ServiceID, uint32, uint64, uint64, *signalpb.CallMessage)) {
++	cli.callSignalHandler = handler
++}
++
++// SendCallSignal uses the existing encrypted sessions to deliver direct call signalling.
++func (cli *Client) SendCallSignal(ctx context.Context, recipient libsignalgo.ServiceID, message *signalpb.CallMessage) error {
++	content := &signalpb.Content{Content: &signalpb.Content_CallMessage{CallMessage: message}}
++	_, err := cli.sendContent(ctx, recipient, currentMessageTimestamp(), content, 0, false, nil, nil)
++	return err
+ }
+ 
+ func (cli *Client) sendContent(

@@ -30,11 +30,12 @@ static int next_event(const char **action, const char **mime, const char **uri, 
 */
 import "C"
 import (
+	"context"
 	"runtime"
 	"unsafe"
 )
 
-func startNavigator(stop func(), invocations chan<- hubInvocation) {
+func startNavigator(ctx context.Context, stop func(), invocations chan<- hubInvocation) {
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
@@ -57,16 +58,23 @@ func startNavigator(stop func(), invocations chan<- hubInvocation) {
 				return
 			case 2:
 				tag := C.GoString(action)
-				if (tag != hubMarkRead && tag != hubMarkPriorRead && tag != hubDelete) || size < 0 || size > 4096 {
+				if size > 64<<10 {
 					continue
 				}
+				switch tag {
+				case hubMarkRead, hubMarkUnread, hubSystemRead, hubSystemUnread, hubMarkPriorRead, hubDelete:
+				default:
+					continue
+				}
+				// BPS reports -1 for a URI-only invocation. Its URI can still name the Hub item.
 				inv := hubInvocation{action: tag, mime: C.GoString(mime), uri: C.GoString(uri)}
 				if data != nil && size > 0 {
 					inv.data = string(C.GoBytes(data, size))
 				}
 				select {
 				case invocations <- inv:
-				default:
+				case <-ctx.Done():
+					return
 				}
 			}
 		}

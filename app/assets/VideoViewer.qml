@@ -3,7 +3,7 @@ import bb.cascades 1.4
 import bb.multimedia 1.4
 import signalberry 1.0
 
-Page {
+CallPage {
     id: viewer
     property variant navigator
     property variant chat

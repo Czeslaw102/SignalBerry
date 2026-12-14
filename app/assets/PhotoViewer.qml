@@ -1,7 +1,7 @@
 // Full-screen layout and pinch zoom adapted from HyperBerry (GPL-3.0).
 import bb.cascades 1.4
 
-Page {
+CallPage {
     id: viewer
     property string path
     property variant item

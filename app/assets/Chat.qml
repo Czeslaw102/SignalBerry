@@ -3,12 +3,13 @@ import bb.cascades.pickers 1.0
 import signalberry 1.0
 import "Presentation.js" as Format
 
-Page {
+CallPage {
     id: page
     property variant navigator
     property variant person
     property variant appBridge: bridge
     property string peer: person ? person.peer : ""
+    property bool canWriteInGroup: !person || !person.group || !person.groupState || person.groupState === "member"
     property real editing: 0
     property bool restoringDraft: false
     property bool pickingEmoji: false
@@ -23,6 +24,11 @@ Page {
     property real requestedAround: 0
     property bool detachedHistory: false
     property string messageInfoId
+    property string messageInfoError
+    property real infoMessage: 0
+    property int receiptPage: 0
+    property int receiptsPerPage: 12
+    property bool showCallTest: !!navigator && !!navigator.session.callTest && !!peer && peer !== owner && peer.indexOf(":") < 0
     property string panelKind
     property variant panelInfo
     property variant pinItem
@@ -36,6 +42,8 @@ Page {
     property variant videoPosters: ({})
     property string photoId
     property bool photoAutomatic
+    property int photoConnection: 0
+    property int photoRequestConnection: 0
     property variant photoRequest
     property variant photoQueue: []
     property variant photoPaths: ({})
@@ -51,7 +59,6 @@ Page {
     property bool readOnOpen: true
     property string historyId
     property string sendId
-    property string fileId
     property string staged
     property string attachmentInfoId
     property bool stagedVideo: false
@@ -64,7 +71,6 @@ Page {
     property variant incomingPosterItem
     property string incomingPosterPath
     property string historyError
-    property real selectedFile: 0
     property real requestedBefore: 0
     property real olderRetryAt: 0
     property bool more: false
@@ -95,7 +101,7 @@ Page {
     }
     property real revision: navigator ? navigator.session.revision : 0
     property bool showReadReceipts: !!navigator && !!navigator.session.readReceipts
-    property bool messageReady: visibleChat && navigator.online && !sending && !fileId
+    property bool messageReady: visibleChat && navigator.online && canWriteInGroup && !sending
         && !changeId && !preparingPoster && !attachmentInfoId && (!staged || !attachmentBusy)
         && (!!composer.text.trim() || (!editing && !!staged))
     property bool canSend: messageReady && !panelKind && !videoOpeningEnter
@@ -127,10 +133,12 @@ Page {
     function resetConversation() {
         // The navigation pane has finished popping this page before it can be reused.
         // In-flight IPC requests keep their old IDs and are ignored after reopening.
-        historyId = readId = sendId = changeId = fileId = pinsId = photoId = posterId =
+        clearPickerRequest.stop()
+        pick.requestGeneration = 0
+        historyId = readId = sendId = changeId = pinsId = photoId = posterId =
             messageInfoId = attachmentInfoId = cancellingVideo = ""
         historyError = posterKey = incomingPosterPath = ""
-        editing = jumpTarget = highlightedMessage = requestedAround = selectedFile = requestedBefore = requestedFloor = 0
+        editing = jumpTarget = highlightedMessage = requestedAround = requestedBefore = requestedFloor = 0
         readThrough = 0
         olderRetryAt = 0
         readOnOpen = true
@@ -168,6 +176,10 @@ Page {
         panelPinJump = 0
         if (panelKind) chatDialog.close()
         bridge.flushDrafts()
+    }
+
+    function addGroupMention(name) {
+        if (opened && person.group && name) composer.insertText("@" + name + " ")
     }
 
     function restoreDraft() {
@@ -277,7 +289,7 @@ Page {
         var sameOrder = prefix === previous && previous === next.length
         updatingRows = true
         if (!sameOrder) bridge.traceModel(true, previous, next.length, prefix)
-        Format.updateTimeline(rows, next)
+        Format.updateRows(rows, next, "key", Format.sameTimelineRow)
         rowCount = next.length
         updatingRows = false
         if (!sameOrder) bridge.traceModel(false, previous, next.length, prefix)
@@ -296,7 +308,14 @@ Page {
         if (!opened || !visibleChat || detachedHistory || readId || requestedAround || nextScroll !== -2 || owner !== navigator.session.owner)
             return
         if (!messages.length || (!readOnOpen && !scroll.atBeginning)) return
-        var through = messages[0].id
+        var through = 0
+        for (var i = 0; i < messages.length; ++i) {
+            if (messages[i].id > 0) {
+                through = messages[i].id
+                break
+            }
+        }
+        if (!through) return
         if (readOnOpen || through !== readThrough || Format.newestPageHasUnread(messages)) {
             readOnOpen = false
             readThrough = through
@@ -399,7 +418,10 @@ Page {
         panelKind = videoChoicePath = ""
         videoOpeningEnter = panelConfirmed = false
         panelPinJump = 0
+        infoMessage = receiptPage = 0
+        messageInfoId = messageInfoError = ""
         panelInfo = pinItem = null
+        memberReceipts.removeAll()
         deletion = ({})
     }
 
@@ -577,8 +599,34 @@ Page {
     }
 
     function showMessageInfo(item) {
-        if (!visibleChat || !item.message || messageInfoId || panelKind) return
-        messageInfoId = bridge.request("messageInfo", {owner:owner, peer:peer, message:item.message})
+        if (!visibleChat || !(item.message > 0) || panelKind) return
+        infoMessage = item.message
+        receiptPage = 0
+        showPanel("info")
+        refreshMessageInfo()
+    }
+
+    function refreshMessageInfo() {
+        if (infoMessage && !messageInfoId)
+            messageInfoId = bridge.request("messageInfo", {owner:owner, peer:peer, message:infoMessage})
+    }
+
+    function showMemberReceipts() {
+        memberReceipts.removeAll()
+        var members = panelInfo && panelInfo.members ? panelInfo.members : []
+        var start = receiptPage * receiptsPerPage
+        for (var i = start; i < Math.min(start + receiptsPerPage, members.length); ++i) {
+            var member = members[i]
+            var detail = []
+            if (member.read) detail.push(qsTr("Odczytano %1").arg(timestamp(member.read)))
+            if (member.delivered) detail.push(qsTr("Doręczono %1").arg(timestamp(member.delivered)))
+            var row = receiptRowDef.createObject()
+            if (row) {
+                row.title = member.name || member.peer
+                row.detail = detail.length ? detail.join("\n") : qsTr("Brak potwierdzenia")
+                memberReceipts.add(row)
+            }
+        }
     }
 
     function timestamp(ms) {
@@ -589,12 +637,13 @@ Page {
     function focusComposer() { composer.focusEditor() }
 
     function canAmend(item, edit) {
-        return item.message && item.own && navigator && navigator.online && !sending && !changeId &&
+        return item.message && (item.own || (!edit && person && person.groupAdmin)) &&
+            navigator && navigator.online && !sending && !changeId &&
             (Date.now() - item.sent < 86400000 || (edit && peer === owner))
     }
 
     function editMessage(item) {
-        if (!canAmend(item, true) || fileId) return
+        if (!canAmend(item, true)) return
         quoteEntry = null
         editing = item.message
         composer.restoreText(item.original)
@@ -613,11 +662,7 @@ Page {
     }
 
     function saveFile(item) {
-        if (!opened || !item.file || fileId || sending || save.requestGeneration) return
-        selectedFile = item.file
-        save.defaultSaveFileNames = [item.name]
-        save.requestGeneration = conversationGeneration
-        save.open()
+        if (opened && navigator) navigator.saveAttachment(owner, peer, item)
     }
 
     function gotPhoto(item, path) {
@@ -674,12 +719,11 @@ Page {
     }
 
     function fetchPhoto() {
-        if (!opened || photoId || !navigator || !navigator.foreground || navigator.top !== page ||
-                owner !== navigator.session.owner)
+        if (!visibleChat || photoId || owner !== navigator.session.owner)
             return
         var item = pendingPhoto
         if (!item) {
-            if (incomingPosterItem || posterId) return
+            if (!previewsOnline || incomingPosterItem || posterId) return
             var queue = photoQueue
             while (queue.length && !needsPreview(queue[0])) queue.shift()
             if (queue.length) item = queue.shift()
@@ -687,6 +731,7 @@ Page {
         if (!item) return
         photoRequest = item
         photoAutomatic = !pendingPhoto
+        photoRequestConnection = photoConnection
         photoId = bridge.request(item.video ? "video" : "photo", {owner:owner, peer:peer, attachment:item.file, token:mediaKey(item),
             automatic:photoAutomatic})
     }
@@ -724,11 +769,14 @@ Page {
             }
         } else if (id === messageInfoId) {
             messageInfoId = ""
-            if (!visibleChat || panelKind) return
-            if (error) navigator.showNotice(error)
-            else {
+            if (!opened || !infoMessage || panelKind !== "info") return
+            if (error || !data) {
+                if (!panelInfo) messageInfoError = error || qsTr("Brak danych")
+            } else if (!panelInfo || JSON.stringify(panelInfo) !== JSON.stringify(data)) {
                 panelInfo = data
-                showPanel("info")
+                messageInfoError = ""
+                receiptPage = Math.min(receiptPage, Math.max(0, Math.ceil((data.members || []).length / receiptsPerPage) - 1))
+                showMemberReceipts()
             }
         } else if (id === readId) {
             readId = ""
@@ -764,7 +812,8 @@ Page {
                 if (item.video) videoData = Format.withEntry(videoData, key, data)
                 else photoPaths = Format.withEntry(photoPaths, key, path)
             }
-            if (error || (item.video ? !data || !data.poster : !path))
+            if ((!photoAutomatic || (previewsOnline && photoConnection === photoRequestConnection)) &&
+                    (error || (item.video ? !data || !data.poster : !path)))
                 photoFailures = Format.withEntry(photoFailures, key, Date.now() + 30000)
 
             if (pendingPhoto && pendingPhoto.file === item.file && (!photoAutomatic || path)) {
@@ -778,7 +827,9 @@ Page {
             } else if (item.video && path && !error) {
                 captureIncomingPoster(item, data)
             }
-            fetchPhoto()
+            if (photoAutomatic && previewsOnline && photoConnection !== photoRequestConnection && !path)
+                prefetchPhotos()
+            else fetchPhoto()
         } else if (id === posterId) {
             posterId = ""
             if (data && !error) {
@@ -788,17 +839,15 @@ Page {
                     videoData = Format.withEntry(videoData, posterKey, {path:video.path, poster:data})
             }
             fetchPhoto()
-        } else if (id === fileId) {
-            fileId = ""
-            navigator.showNotice(error || qsTr("Zapisano plik."))
         }
     }
 
     onRevisionChanged: if (opened) {
+        if (panelKind === "info" && panelInfo && panelInfo.group && panelInfo.own) refreshMessageInfo()
         if (detachedHistory) refreshPins()
         else load(0)
     }
-    property bool visibleChat: opened && !!navigator && navigator.top === page && navigator.foreground
+    property bool visibleChat: opened && !!navigator && navigator.chatsVisible && navigator.top === page && navigator.foreground
     onVisibleChatChanged: {
         if (pickerSlot.control) pickerSlot.control.modelActive = visibleChat && pickingEmoji
         if (visibleChat) {
@@ -822,9 +871,13 @@ Page {
         }
     }
     property bool online: !!navigator && navigator.online
-    onOnlineChanged: if (online) {
-        photoFailures = ({})
-        prefetchPhotos()
+    property bool previewsOnline: online && !navigator.session.catchingUp
+    onPreviewsOnlineChanged: {
+        ++photoConnection
+        if (previewsOnline) {
+            photoFailures = ({})
+            prefetchPhotos()
+        }
     }
     keyListeners: KeyListener {
         onKeyPressed: {
@@ -854,6 +907,12 @@ Page {
             ActionBar.placement: ActionBarPlacement.InOverflow
             enabled: page.visibleChat && !page.panelKind
             onTriggered: page.showPins()
+        },
+        ActionItem {
+            title: qsTr("Nowa ankieta")
+            ActionBar.placement: ActionBarPlacement.InOverflow
+            enabled: page.visibleChat && page.online && page.person && page.person.group && page.canWriteInGroup
+            onTriggered: page.navigator.openGroupPoll(page.peer, 0)
         }
     ]
 
@@ -862,7 +921,14 @@ Page {
         appBridge: page.appBridge
         avatarPath: page.navigator ? page.navigator.avatarPath(page.person) : ""
         status: page.navigator && !page.navigator.online ? qsTr("Łączenie z Signalem…")
+            : page.person && page.person.groupState === "invited" ? qsTr("Zaproszenie do grupy")
             : ""
+        showCallTest: page.showCallTest
+        canCallTest: page.visibleChat && page.navigator && page.navigator.online && !page.navigator.showVoiceCall && !page.panelKind
+        onCallTestRequested: {
+            page.pickingEmoji = false
+            page.navigator.startVoiceCall(page.person)
+        }
         onBack: if (page.navigator.top === page) {
             if (page.panelKind) chatDialog.close()
             else page.navigator.pop()
@@ -933,28 +999,52 @@ Page {
                         LayoutUpdateHandler { id: frame }
                     ]
 
-                    listItemComponents: ListItemComponent {
-                        type: ""
-                        MessageRow {
-                            id: item
-                            entry: ListItemData || ({})
-                            active: item.ListItem.active
-                            chat: item.ListItem.view ? item.ListItem.view.chatPage : null
-                            appBridge: item.ListItem.view ? item.ListItem.view.appBridge : null
-                            appearance: item.ListItem.view ? item.ListItem.view.appearance : null
-                            emojiStyle: chat && chat.navigator ? chat.navigator.emojiTextStyle : null
-                            photoPath: item.ListItem.view && entry.photo ? item.ListItem.view.photos[entry.photo] || "" : ""
-                            videoPoster: item.ListItem.view && entry.video ? item.ListItem.view.videoPosters[entry.video] || "" : ""
-                            bubbleWidth: item.ListItem.view ? item.ListItem.view.bubbleWidth : ui.du(56)
-                        }
+                    function itemType(data, indexPath) {
+                        if (data && data.groupEvent) return "groupEvent"
+                        return data && data.call ? "call" : "message"
                     }
+                    listItemComponents: [
+                        ListItemComponent {
+                            type: "message"
+                            MessageRow {
+                                id: item
+                                entry: ListItemData || ({})
+                                active: item.ListItem.active
+                                chat: item.ListItem.view ? item.ListItem.view.chatPage : null
+                                appBridge: item.ListItem.view ? item.ListItem.view.appBridge : null
+                                appearance: item.ListItem.view ? item.ListItem.view.appearance : null
+                                emojiStyle: chat && chat.navigator ? chat.navigator.emojiTextStyle : null
+                                photoPath: item.ListItem.view && entry.photo ? item.ListItem.view.photos[entry.photo] || "" : ""
+                                videoPoster: item.ListItem.view && entry.video ? item.ListItem.view.videoPosters[entry.video] || "" : ""
+                                bubbleWidth: item.ListItem.view ? item.ListItem.view.bubbleWidth : ui.du(56)
+                            }
+                        },
+                        ListItemComponent {
+                            type: "call"
+                            CallEventRow {
+                                id: callRow
+                                entry: ListItemData || ({})
+                                appearance: callRow.ListItem.view ? callRow.ListItem.view.appearance : null
+                            }
+                        },
+                        ListItemComponent {
+                            type: "groupEvent"
+                            GroupEventRow {
+                                id: eventRow
+                                entry: ListItemData || ({})
+                                appearance: eventRow.ListItem.view ? eventRow.ListItem.view.appearance : null
+                                owner: eventRow.ListItem.view ? eventRow.ListItem.view.chatPage.owner : ""
+                            }
+                        }
+                    ]
                     onTriggered: {
                         var item = rows.data(indexPath)
-                        if (item && item.file) page.openFile(item)
+                        if (item && item.poll) page.navigator.openGroupPoll(page.peer, item.message)
+                        else if (item && item.file) page.openFile(item)
                     }
                 }
                 ActivityIndicator {
-                    running: !!page.historyId && page.requestedBefore > 0
+                    running: !!page.historyId && page.requestedBefore !== 0
                     visible: running
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Top
@@ -998,7 +1088,7 @@ Page {
                 bottomMargin: ui.du(0.35)
                 multiline: true
                 textFormat: TextFormat.Plain
-                text: page.historyError || (page.fileId ? qsTr("Zapisywanie załącznika…")
+                text: page.historyError || (page.navigator && page.navigator.saveId ? qsTr("Zapisywanie załącznika…")
                     : page.preparingPoster ? qsTr("Przygotowuję miniaturę filmu…")
                     : page.sendId ? qsTr("Zapisywanie edycji…") : page.pendingPhoto ? (page.pendingPhoto.video ? qsTr("Wczytuję film…") : qsTr("Otwieram zdjęcie…")) : "")
                 textStyle.fontSize: FontSize.PercentageValue
@@ -1178,7 +1268,9 @@ Page {
                 : qsTr("Przypnij na")
             message: page.panelKind === "delete"
                 ? (page.deletion.remote ? qsTr("Usunąć wiadomość u wszystkich w tej rozmowie?")
-                    : qsTr("Usunąć wiadomość z historii na tym BlackBerry?")) : ""
+                    : qsTr("Usunąć wiadomość z historii na tym BlackBerry?"))
+                : page.panelKind === "info" && !page.panelInfo
+                    ? page.messageInfoError || qsTr("Wczytywanie informacji…") : ""
             confirmText: page.panelKind === "video" ? qsTr("Wyślij film")
                 : page.panelKind === "pinDuration" ? qsTr("Przypnij")
                 : page.panelKind === "delete" ? qsTr("Usuń") : ""
@@ -1237,16 +1329,48 @@ Page {
                         interactive: false
                     }
                     ChatPanelRow {
-                        visible: !!page.panelInfo && page.panelInfo.own && page.peer !== page.owner
+                        visible: !!page.panelInfo && page.panelInfo.own && !page.panelInfo.group && page.peer !== page.owner
                         title: qsTr("Potwierdzenie doręczenia")
                         detail: page.timestamp(page.panelInfo ? page.panelInfo.delivered : 0)
                         interactive: false
                     }
                     ChatPanelRow {
-                        visible: !!page.panelInfo && page.panelInfo.own && page.peer !== page.owner
+                        visible: !!page.panelInfo && page.panelInfo.own && !page.panelInfo.group && page.peer !== page.owner
                         title: qsTr("Potwierdzenie odczytu")
                         detail: page.timestamp(page.panelInfo ? page.panelInfo.read : 0)
                         interactive: false
+                    }
+                    Container {
+                        visible: !!page.panelInfo && page.panelInfo.own && page.panelInfo.group
+                        horizontalAlignment: HorizontalAlignment.Fill
+                        ChatPanelRow {
+                            title: qsTr("Potwierdzenia członków grupy")
+                            detail: page.panelInfo && page.panelInfo.members && page.panelInfo.members.length
+                                ? "" : qsTr("Brak dostępnych potwierdzeń.")
+                            interactive: false
+                        }
+                        Container {
+                            id: memberReceipts
+                            horizontalAlignment: HorizontalAlignment.Fill
+                        }
+                        Container {
+                            visible: page.panelInfo && !!page.panelInfo.members && page.panelInfo.members.length > page.receiptsPerPage
+                            horizontalAlignment: HorizontalAlignment.Fill
+                            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+                            Button {
+                                text: qsTr("Wstecz")
+                                enabled: page.receiptPage > 0
+                                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                                onClicked: { page.receiptPage -= 1; page.showMemberReceipts() }
+                            }
+                            Button {
+                                text: qsTr("Dalej")
+                                enabled: page.panelInfo && !!page.panelInfo.members &&
+                                    (page.receiptPage + 1) * page.receiptsPerPage < page.panelInfo.members.length
+                                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                                onClicked: { page.receiptPage += 1; page.showMemberReceipts() }
+                            }
+                        }
                     }
                 },
                 Container {
@@ -1300,24 +1424,23 @@ Page {
             mode: FilePickerMode.Picker
             title: qsTr("Dołącz plik")
             type: FileType.Picture | FileType.Video | FileType.Music | FileType.Document | FileType.Other
-            onPickerClosed: requestGeneration = 0
-            onError: requestGeneration = 0
-            onFileSelected: if (page.opened && !page.attachmentBusy &&
-                    requestGeneration === page.conversationGeneration && selectedFiles.length)
-                page.staged = selectedFiles[0]
-        },
-        FilePicker {
-            id: save
-            property int requestGeneration: 0
-            mode: FilePickerMode.Saver
-            title: qsTr("Zapisz załącznik")
-            onPickerClosed: requestGeneration = 0
-            onError: requestGeneration = 0
-            onFileSelected: {
-                if (page.opened && requestGeneration === page.conversationGeneration && selectedFiles.length && !page.fileId)
-                    page.fileId = bridge.request("download", {owner:page.owner, peer:page.person.peer,
-                        attachment:page.selectedFile, path:selectedFiles[0]})
+            onPickerClosed: if (requestGeneration) clearPickerRequest.start()
+            onError: {
+                var pending = requestGeneration
+                clearPickerRequest.stop()
+                requestGeneration = 0
+                if (pending && page.opened && pending === page.conversationGeneration)
+                    page.navigator.showNotice(qsTr("Nie udało się otworzyć okna wyboru pliku."))
             }
-        }
+            onFileSelected: {
+                var pending = requestGeneration
+                clearPickerRequest.stop()
+                requestGeneration = 0
+                if (page.opened && !page.attachmentBusy && pending === page.conversationGeneration && selectedFiles.length)
+                    page.staged = selectedFiles[0]
+            }
+        },
+        PollTimer { id: clearPickerRequest; singleShot: true; interval: 250; onTimeout: pick.requestGeneration = 0 },
+        ComponentDefinition { id: receiptRowDef; ChatPanelRow { interactive: false } }
     ]
 }

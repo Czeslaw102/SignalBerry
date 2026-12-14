@@ -6,6 +6,7 @@
 #include <bb/cascades/Application>
 #include <bb/cascades/AbstractPane>
 #include <bb/cascades/QmlDocument>
+#include <bb/platform/NotificationDefaultApplicationSettings>
 #include <QLocale>
 #include <QScopedPointer>
 #include <QTextCodec>
@@ -24,6 +25,14 @@ static int runUI(int argc, char **argv) {
         Diagnostics::start();
         Diagnostics::event(QString("ui application version=%1").arg(settings.version()));
     }
+    // Like HyperBerry, set defaults for the Hub account's instant previews.
+    // Applying defaults preserves notification settings the user has changed.
+    bb::platform::NotificationDefaultApplicationSettings notificationDefaults;
+    notificationDefaults.setPreview(bb::platform::NotificationPriorityPolicy::Allow);
+    notificationDefaults.setLed(bb::platform::NotificationPolicy::Allow);
+    const bb::platform::NotificationSettingsError::Type notificationError = notificationDefaults.apply();
+    if (notificationError != bb::platform::NotificationSettingsError::None)
+        Diagnostics::event(QString("ui notification defaults result=%1").arg(int(notificationError)));
     QTranslator translator;
     if (settings.activeLanguage() == "pl") {
         QLocale::setDefault(QLocale("pl_PL"));

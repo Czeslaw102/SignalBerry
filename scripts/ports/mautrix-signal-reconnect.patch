@@ -1,0 +1,192 @@
+--- a/pkg/signalmeow/web/signalwebsocket.go
++++ b/pkg/signalmeow/web/signalwebsocket.go
+@@ -57,6 +57,7 @@
+ 	basicAuth     *url.Userinfo
+ 	sendChannel   chan SignalWebsocketSendMessage
+ 	statusChannel chan SignalWebsocketConnectionStatus
++	retryNow      chan struct{}
+ 	closeLock     sync.RWMutex
+ 	closeEvt      *exsync.Event
+ 	closeCalled   atomic.Bool
+@@ -71,6 +72,7 @@
+ 		basicAuth:     basicAuth,
+ 		sendChannel:   make(chan SignalWebsocketSendMessage),
+ 		statusChannel: make(chan SignalWebsocketConnectionStatus),
++		retryNow:      make(chan struct{}),
+ 		closeEvt:      exsync.NewEvent(),
+ 	}
+ }
+@@ -189,6 +191,34 @@
+ 	(*cancelFn)(ErrForcedReconnect)
+ }
+ 
++// RetryConnect advances a transport retry already waiting. It leaves a live
++// connection, an in-progress handshake and a server-requested delay alone.
++func (s *SignalWebsocket) RetryConnect() bool {
++	if s == nil {
++		return false
++	}
++	select {
++	case s.retryNow <- struct{}{}:
++		return true
++	default:
++		return false
++	}
++}
++
++func (s *SignalWebsocket) waitBeforeRetry(ctx context.Context, delay time.Duration, allowAdvance bool) {
++	timer := time.NewTimer(delay)
++	defer timer.Stop()
++	var retry <-chan struct{}
++	if allowAdvance {
++		retry = s.retryNow
++	}
++	select {
++	case <-timer.C:
++	case <-retry:
++	case <-ctx.Done():
++	}
++}
++
+ func (s *SignalWebsocket) connectLoop(
+ 	ctx context.Context,
+ 	requestHandler RequestHandlerFunc,
+@@ -216,7 +246,9 @@
+ 
+ 	const initialBackoff = 10 * time.Second
+ 	const backoffIncrement = 5 * time.Second
+-	const maxBackoff = 60 * time.Second
++	const maxNetworkBackoff = 25 * time.Second
++	const maxServerBackoff = 60 * time.Second
++	const handshakeTimeout = 15 * time.Second
+ 
+ 	if s.ws.Load() != nil {
+ 		panic("Already connected")
+@@ -269,6 +301,7 @@
+ 	// kill everything (including the websocket) and build it all up again
+ 	backoff := initialBackoff
+ 	retrying := false
++	serverRejected := false
+ 	errorCount := 0
+ 	isFirstConnect := true
+ 	var connectedAt time.Time
+@@ -280,20 +313,16 @@
+ 	}).String()
+ 	for {
+ 		if retrying {
+-			if backoff > maxBackoff {
+-				backoff = maxBackoff
+-			}
++			limit := maxNetworkBackoff
++			if serverRejected {
++				limit = maxServerBackoff
++			}
++			backoff = min(backoff, limit)
+ 			log.Warn().Dur("backoff", backoff).Msg("Failed to connect, waiting to retry...")
+-			select {
+-			case <-time.After(backoff):
+-			case <-ctx.Done():
+-			}
++			s.waitBeforeRetry(ctx, backoff, !serverRejected)
+ 			backoff += backoffIncrement
+ 		} else if !isFirstConnect && (s.basicAuth != nil || time.Since(connectedAt) < time.Minute) {
+-			select {
+-			case <-time.After(initialBackoff):
+-			case <-ctx.Done():
+-			}
++			s.waitBeforeRetry(ctx, initialBackoff, true)
+ 		}
+ 		if ctx.Err() != nil {
+ 			log.Info().Msg("ctx done, stopping connection loop")
+@@ -301,7 +330,10 @@
+ 		}
+ 		isFirstConnect = false
+ 
+-		ws, resp, err := OpenWebsocket(ctx, wsURL)
++		dialCtx, cancelDial := context.WithTimeout(ctx, handshakeTimeout)
++		ws, resp, err := OpenWebsocket(dialCtx, wsURL)
++		cancelDial()
++		serverRejected = false
+ 		if resp != nil {
+ 			if resp.StatusCode != 101 {
+ 				// Server didn't want to open websocket
+@@ -317,14 +349,15 @@
+ 					// Unexpected status code
+ 					s.pushStatus(ctx, SignalWebsocketConnectionEventError, fmt.Errorf("unexpected status opening websocket: %w", statusErr))
+ 				}
+-				// Retry the connection
++				// Preserve backoff when the server has responded, including HTTP 429.
++				serverRejected = true
+ 				retrying = true
+ 				continue
+ 			}
+ 		}
+ 		if err != nil {
+ 			// Unexpected error opening websocket
+-			if backoff < maxBackoff {
++			if backoff < maxNetworkBackoff {
+ 				s.pushStatus(ctx, SignalWebsocketConnectionEventDisconnected, fmt.Errorf("transient error opening websocket: %w", err))
+ 			} else {
+ 				s.pushStatus(ctx, SignalWebsocketConnectionEventError, fmt.Errorf("continuing error opening websocket: %w", err))
+@@ -345,7 +378,6 @@
+ 				})
+ 			}))
+ 		}
+-		s.pushStatus(ctx, SignalWebsocketConnectionEventConnected, nil)
+ 		s.ws.Store(ws)
+ 		retrying = false
+ 		backoff = initialBackoff
+@@ -354,6 +386,7 @@
+ 		responseChannels := exsync.NewMap[uint64, chan *signalpb.WebSocketResponseMessage]()
+ 		loopCtx, loopCancel := context.WithCancelCause(ctx)
+ 		s.cancelConn.Store(&loopCancel)
++		s.pushStatus(ctx, SignalWebsocketConnectionEventConnected, nil)
+ 		var wg sync.WaitGroup
+ 		wg.Add(3)
+ 
+@@ -424,6 +457,8 @@
+ 		// Wait for read or write or ping loop to exit (which means there was an error)
+ 		log.Debug().Msg("Finished preparing connection, waiting for loop context to finish")
+ 		<-loopCtx.Done()
++		s.ws.CompareAndSwap(ws, nil)
++		s.cancelConn.CompareAndSwap(&loopCancel, nil)
+ 		ctxCauseErr := context.Cause(loopCtx)
+ 		log.Debug().AnErr("ctx_cause_err", ctxCauseErr).Msg("Read or write loop exited")
+ 		if ctxCauseErr == nil || errors.Is(ctxCauseErr, context.Canceled) {
+--- a/pkg/signalmeow/receiving.go
++++ b/pkg/signalmeow/receiving.go
+@@ -149,6 +149,7 @@
+ 		defer close(statusChan)
+ 		defer loopCancel()
+ 		var currentStatus, lastAuthStatus, lastUnauthStatus web.SignalWebsocketConnectionStatus
++		var lastEmittedEvent SignalConnectionEvent
+ 		for {
+ 			select {
+ 			case <-loopCtx.Done():
+@@ -187,8 +188,9 @@
+ 				}
+ 			case status, ok := <-unauthChan:
+ 				if !ok {
+-					unauthChan = nil
+-					continue
++					// Both sockets are required for a usable session. Let the
++					// caller start a fresh receive loop if either one exits.
++					return
+ 				}
+ 				lastUnauthStatus = status
+ 				currentStatus = status
+@@ -249,12 +251,13 @@
+ 					Event: SignalConnectionCleanShutdown,
+ 				}
+ 			}
+-			if statusToSend.Event != 0 && statusToSend.Event != cli.lastConnectionStatus.Event {
++			if statusToSend.Event != 0 && statusToSend.Event != lastEmittedEvent {
+ 				log.Info().Any("status_to_send", statusToSend).Msg("Sending connection status")
+ 				select {
+ 				case <-loopCtx.Done():
+ 					return
+ 				case statusChan <- statusToSend:
++					lastEmittedEvent = statusToSend.Event
+ 					cli.lastConnectionStatus = statusToSend
+ 				}
+ 			}

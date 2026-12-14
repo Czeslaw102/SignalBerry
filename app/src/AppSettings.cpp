@@ -34,6 +34,8 @@ bool AppSettings::greyBackground() const { return m_file.value("greyBackground",
 bool AppSettings::compact() const { return m_file.value("compact", false).toBool(); }
 bool AppSettings::twelveHourClock() const { return m_file.value("twelveHourClock", false).toBool(); }
 bool AppSettings::enterSends() const { return m_file.value("enterSends", true).toBool(); }
+QString AppSettings::youtubeLinkTarget() const { return m_file.value("youtubeLinkTarget").toString(); }
+QString AppSettings::webLinkTarget() const { return m_file.value("webLinkTarget", "sys.browser").toString(); }
 bool AppSettings::collectLogs() const { return m_file.value("collectLogs", false).toBool(); }
 bool AppSettings::startAtBoot() const { return m_file.value("startAtBoot", false).toBool(); }
 
@@ -137,6 +139,20 @@ void AppSettings::setEnterSends(bool value)
     if (value == enterSends()) return;
     save("enterSends", value);
     emit enterSendsChanged();
+}
+
+void AppSettings::setYoutubeLinkTarget(const QString &value)
+{
+    if (value == youtubeLinkTarget()) return;
+    save("youtubeLinkTarget", value);
+    emit youtubeLinkTargetChanged();
+}
+
+void AppSettings::setWebLinkTarget(const QString &value)
+{
+    if (value == webLinkTarget()) return;
+    save("webLinkTarget", value);
+    emit webLinkTargetChanged();
 }
 
 void AppSettings::setCollectLogs(bool value)

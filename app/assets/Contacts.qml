@@ -1,8 +1,10 @@
 import bb.cascades 1.4
 
-Page {
+CallPage {
     id: page
     property variant navigator
+    property variant pane: navigator
+    property bool forVoiceCall: false
     property variant forwardItem
     property string forwardPeer
     property variant recipient
@@ -29,7 +31,7 @@ Page {
     }
 
     titleBar: TitleBar {
-        title: page.forwardItem ? qsTr("Przekaż do") : qsTr("Nowa rozmowa")
+        title: page.forVoiceCall ? qsTr("Nowe połączenie") : page.forwardItem ? qsTr("Przekaż do") : qsTr("Nowa rozmowa")
         scrollBehavior: TitleBarScrollBehavior.Sticky
     }
     actions: ActionItem {
@@ -47,7 +49,7 @@ Page {
         SearchField {
             id: search
             hintText: qsTr("Szukaj kontaktu")
-            onAccepted: if (page.navigator && page.navigator.top === page) contacts.acceptSearch()
+            onAccepted: if (page.pane && page.pane.top === page) contacts.acceptSearch()
         }
         Container {
             horizontalAlignment: HorizontalAlignment.Fill
@@ -57,14 +59,18 @@ Page {
                 id: contacts
                 horizontalAlignment: HorizontalAlignment.Fill
                 verticalAlignment: VerticalAlignment.Fill
-                people: page.navigator ? page.navigator.people : []
+                people: !page.navigator ? [] : page.forVoiceCall ? page.navigator.people.filter(function(person) {
+                    return person.peer && person.peer !== page.navigator.session.owner && person.peer.indexOf(":") < 0
+                }) : page.navigator.people
                 navigator: page.navigator
                 query: search.query
                 historyOnly: false
                 showHistory: false
                 onPicked: {
                     if (!page.navigator || !person) return
-                    if (!page.forwardItem) page.navigator.openChat(person, page)
+                    if (page.forVoiceCall) {
+                        if (page.navigator.startVoiceCall(person)) page.pane.pop()
+                    } else if (!page.forwardItem) page.navigator.openChat(person, page)
                     else if (page.navigator.online && !page.navigator.forwardId) {
                         page.recipient = person
                         confirm.message = qsTr("Przekazać wiadomość do %1?").arg(person.name)

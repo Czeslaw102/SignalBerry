@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"google.golang.org/protobuf/proto"
@@ -161,11 +160,11 @@ func (a *account) pinned(ctx context.Context, owner, peer string) ([]pinnedMessa
 	return pins, rows.Err()
 }
 
-func (a *account) sendDetail(ctx context.Context, cli *signalmeow.Client, peer libsignalgo.ServiceID, r command) error {
+func (a *account) sendDetail(ctx context.Context, cli *signalmeow.Client, r command) error {
 	var sender string
 	var sent uint64
 	if err := a.db.QueryRowContext(ctx, "SELECT sender,sent FROM live_message WHERE owner=? AND peer=? AND id=?",
-		r.Owner, peer.String(), r.Message).Scan(&sender, &sent); err != nil {
+		r.Owner, r.Peer, r.Message).Scan(&sender, &sent); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("Wiadomość nie jest już dostępna.")
 		}
@@ -175,7 +174,7 @@ func (a *account) sendDetail(ctx context.Context, cli *signalmeow.Client, peer l
 	if err != nil {
 		return errors.New("Signal nie udostępnił identyfikatora autora tej wiadomości.")
 	}
-	target, err := a.verifiedDestination(ctx, cli, peer)
+	target, err := a.sendDestination(ctx, cli, r.Owner, r.Peer)
 	if err != nil {
 		return err
 	}
@@ -201,9 +200,8 @@ func (a *account) sendDetail(ctx context.Context, cli *signalmeow.Client, peer l
 	case "unpin":
 		m.UnpinMessage = &signalpb.DataMessage_UnpinMessage{TargetAuthorAciBinary: aci[:], TargetSentTimestamp: proto.Uint64(sent)}
 	}
-	res := cli.SendMessage(ctx, target, signalmeow.WrapDataMessage(m))
-	if !res.WasSuccessful {
-		return sendError(res.Error)
+	if err = a.sendChatContent(ctx, cli, r.Peer, target, signalmeow.WrapDataMessage(m)); err != nil {
+		return err
 	}
-	return a.record(r.Owner, peer.String(), r.Owner, m)
+	return a.record(r.Owner, r.Peer, r.Owner, m)
 }

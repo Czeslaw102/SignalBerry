@@ -1,15 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow"
@@ -68,7 +72,7 @@ func (a *account) openOutgoingAttachment(path string) (*os.File, int64, string, 
 	return f, st.Size(), ct, nil
 }
 
-func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsignalgo.ServiceID, r command) (uint64, error) {
+func (a *account) send(ctx context.Context, cli *signalmeow.Client, r command, uploadLimit int64) (uint64, error) {
 	stamp := r.sendTime(time.Now())
 	if strings.TrimSpace(r.Text) == "" && r.Path == "" {
 		return 0, errors.New("Wpisz wiadomość lub wybierz plik.")
@@ -82,7 +86,7 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 			return 0, err
 		}
 	}
-	target, err := a.sendDestination(ctx, cli, r.Owner, peer)
+	target, err := a.sendDestination(ctx, cli, r.Owner, r.Peer)
 	var connection attachmentConnection
 	if err == nil && r.Path != "" {
 		connection = snapshotAttachmentConnection(cli)
@@ -95,7 +99,7 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 	}
 	m := &signalpb.DataMessage{Timestamp: proto.Uint64(stamp)}
 	if r.Message != 0 {
-		m.Quote, err = a.makeQuote(ctx, r.Owner, peer.String(), r.Message)
+		m.Quote, err = a.makeQuote(ctx, r.Owner, r.Peer, r.Message)
 		if err != nil {
 			return 0, err
 		}
@@ -126,9 +130,9 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 			if preference != "original" && preference != "compress" {
 				preference = "auto"
 			}
-			plan := planVideoCompression(size, preference)
-			if r.VideoCompression == "compress" && size > 0 && size <= maxUpload {
-				plan = planVideoCompression(max(size, 8<<20), "auto")
+			plan := planVideoCompression(size, uploadLimit, preference)
+			if r.VideoCompression == "compress" && size > 0 && size <= uploadLimit {
+				plan = planVideoCompression(max(size, 8<<20), uploadLimit, "auto")
 			}
 			plan.quality = r.VideoQuality
 			plan.progress = progress
@@ -138,7 +142,7 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 				if progress != nil {
 					progress(uploadProgress{Stage: "compressing"})
 				}
-				if compressed, compressedSize := a.compressVideo(ctx, f.Name(), size, plan); compressed != nil {
+				if compressed, compressedSize := a.compressVideo(ctx, f.Name(), size, uploadLimit, plan); compressed != nil {
 					defer os.Remove(compressed.Name())
 					defer compressed.Close()
 					f, size = compressed, compressedSize
@@ -147,10 +151,10 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 					if err := ctx.Err(); err != nil {
 						return 0, err
 					}
-					if r.VideoCompression == "compress" && size <= maxUpload {
+					if r.VideoCompression == "compress" && size <= uploadLimit {
 						return 0, errors.New("Nie udało się przygotować mniejszego filmu. Możesz wysłać go bez kompresji.")
 					}
-					diagnose(ctx, "video selected source=original reason=no-accepted-compression bytes=%d uploadable=%t", size, size <= maxUpload)
+					diagnose(ctx, "video selected source=original reason=no-accepted-compression bytes=%d uploadable=%t", size, size <= uploadLimit)
 					if progress != nil {
 						progress = func(update uploadProgress) {
 							if update.Stage == "uploading" {
@@ -168,16 +172,13 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 				if preference == "original" {
 					reason = "user-setting"
 				}
-				diagnose(ctx, "video selected source=original reason=%s bytes=%d uploadable=%t", reason, size, size <= maxUpload)
-			}
-			if size > maxUpload && plan.timeout > 0 {
-				return 0, errors.New("Film nadal przekracza limit wysyłki 90 MiB.")
+				diagnose(ctx, "video selected source=original reason=%s bytes=%d uploadable=%t", reason, size, size <= uploadLimit)
 			}
 		}
-		if size > maxUpload {
-			return 0, errors.New("Plik przekracza limit 90 MiB.")
+		if size > uploadLimit {
+			return 0, attachmentSizeError(uploadLimit)
 		}
-		p, err := a.uploadMedia(ctx, connection, f, size, meta, progress)
+		p, err := a.uploadMedia(ctx, connection, f, size, uploadLimit, meta, progress)
 		if err != nil {
 			return 0, err
 		}
@@ -192,18 +193,18 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, peer libsign
 		}
 		defer a.transfer.Release(1)
 		// The session and the conversation settings may change during the upload.
-		target, err = a.sendDestination(ctx, cli, r.Owner, peer)
+		target, err = a.sendDestination(ctx, cli, r.Owner, r.Peer)
 		if err != nil {
 			return 0, err
 		}
 	}
-	if err = a.sendData(ctx, cli, r.Owner, peer.String(), target, m); err != nil {
+	if err = a.sendData(ctx, cli, r.Owner, r.Peer, target, m); err != nil {
 		return 0, err
 	}
 	return stamp, nil
 }
 
-func (a *account) sendDestination(ctx context.Context, cli *signalmeow.Client, owner string, peer libsignalgo.ServiceID) (libsignalgo.ServiceID, error) {
+func (a *account) sendDestination(ctx context.Context, cli *signalmeow.Client, owner, peer string) (libsignalgo.ServiceID, error) {
 	a.mu.Lock()
 	state, current := a.state, a.client
 	a.mu.Unlock()
@@ -214,26 +215,63 @@ func (a *account) sendDestination(ctx context.Context, cli *signalmeow.Client, o
 		return libsignalgo.ServiceID{}, errors.New("Brak połączenia z Signalem.")
 	}
 	var seconds uint32
-	err := a.db.QueryRowContext(ctx, "SELECT seconds FROM chat_timer WHERE owner=? AND peer=?", owner, peer.String()).Scan(&seconds)
+	err := a.db.QueryRowContext(ctx, "SELECT seconds FROM chat_timer WHERE owner=? AND peer=?", owner, peer).Scan(&seconds)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return libsignalgo.ServiceID{}, err
 	}
 	if seconds > 0 {
 		return libsignalgo.ServiceID{}, errors.New("Ta rozmowa ma włączone znikające wiadomości. Użyj telefonu głównego.")
 	}
-	return a.verifiedDestination(ctx, cli, peer)
+	if id, ok := groupID(peer); ok {
+		return libsignalgo.EmptyServiceID, a.checkGroupSend(ctx, cli, id)
+	}
+	id, err := libsignalgo.ServiceIDFromString(peer)
+	if err != nil || id.IsEmpty() {
+		return libsignalgo.EmptyServiceID, errors.New("Nieprawidłowy odbiorca.")
+	}
+	return a.verifiedDestination(ctx, cli, id)
+}
+
+func (a *account) sendChatContent(ctx context.Context, cli *signalmeow.Client, peer string, target libsignalgo.ServiceID, content *signalpb.Content) error {
+	if id, ok := groupID(peer); ok {
+		// Read current membership before encrypting for the recipients.
+		cli.GroupCache.Delete(id)
+		if err := a.checkGroupSend(ctx, cli, id); err != nil {
+			return err
+		}
+		group, _, err := cli.RetrieveGroupByID(ctx, id, 0)
+		if err != nil {
+			return err
+		}
+		groupMentions(ctx, cli, group, content.GetDataMessage())
+		groupMentions(ctx, cli, group, content.GetEditMessage().GetDataMessage())
+		result, err := cli.SendGroupMessage(ctx, id, content)
+		if err == nil && result != nil && groupReceiptMessage(content.GetDataMessage()) {
+			members := make([]uuid.UUID, 0, len(result.SuccessfullySentTo))
+			for _, recipient := range result.SuccessfullySentTo {
+				if recipient.Recipient.Type == libsignalgo.ServiceIDTypeACI {
+					members = append(members, recipient.Recipient.UUID)
+				}
+			}
+			if saveErr := a.rememberGroupRecipients(a.ctx, cli.Store.ACI.String(), peer, content.GetDataMessage().GetTimestamp(), members); saveErr != nil {
+				diagnose(a.ctx, "signal group recipient snapshot error=%s", diagnosticError(saveErr))
+			}
+		}
+		return err
+	}
+	result := cli.SendMessage(ctx, target, content)
+	if !result.WasSuccessful {
+		diagnose(ctx, "signal send rejected self=%t explicit_error=%t", target == cli.Store.ACIServiceID(), result.Error != nil)
+		return sendError(result.Error)
+	}
+	return nil
 }
 
 func (a *account) sendData(ctx context.Context, cli *signalmeow.Client, owner, peer string, target libsignalgo.ServiceID, m *signalpb.DataMessage) error {
 	// Upstream reports note-to-self sync failures through its request logger.
 	log := zerolog.New(sendDiagnostics{ctx: ctx}).Level(zerolog.ErrorLevel)
-	res := cli.SendMessage(log.WithContext(ctx), target, signalmeow.WrapDataMessage(m))
-	if !res.WasSuccessful {
-		diagnose(ctx, "signal send rejected self=%t explicit_error=%t", target == cli.Store.ACIServiceID(), res.Error != nil)
-		if res.Error != nil {
-			return res.Error
-		}
-		return errors.New("Signal nie potwierdził wysłania.")
+	if err := a.sendChatContent(log.WithContext(ctx), cli, peer, target, signalmeow.WrapDataMessage(m)); err != nil {
+		return err
 	}
 	if _, err := a.recordAt(owner, peer, owner, m, int64(m.GetTimestamp())); err != nil {
 		return errors.New("Wysłano do Signal, lecz zapis historii nie powiódł się.")
@@ -242,17 +280,20 @@ func (a *account) sendData(ctx context.Context, cli *signalmeow.Client, owner, p
 	return nil
 }
 
-func (a *account) download(ctx context.Context, owner string, r command, online bool) error {
+type savedAttachment struct {
+	Name   string `json:"name"`
+	Folder string `json:"folder"`
+}
+
+const photoAlbum = "SignalBerry"
+
+func (a *account) download(ctx context.Context, owner string, r command, online bool) (savedAttachment, error) {
 	msg, p, token, err := a.attachment(ctx, owner, r)
 	if err != nil {
-		return err
+		return savedAttachment{}, err
 	}
 	if len(p.Key) != 64 || len(p.Digest) != 32 {
-		return errors.New("Załącznik ma niekompletne dane szyfrowania.")
-	}
-	dst, err := a.sharedPath(r.Path, false)
-	if err != nil {
-		return err
+		return savedAttachment{}, errors.New("Załącznik ma niekompletne dane szyfrowania.")
 	}
 	var path string
 	if token != "" {
@@ -263,36 +304,228 @@ func (a *account) download(ctx context.Context, owner string, r command, online 
 	if path != "" {
 		if cached, err := os.Open(path); err == nil {
 			defer cached.Close()
-			return saveAttachment(dst, cached)
+			if info, err := cached.Stat(); err == nil && info.Mode().IsRegular() && info.Size() == int64(p.GetSize()) {
+				return a.exportAttachment(r.Path, p, cached)
+			}
 		}
 	}
 	if !online {
-		return errors.New("Brak połączenia z Signalem.")
+		return savedAttachment{}, errors.New("Brak połączenia z Signalem.")
 	}
 	// Verify and decrypt inside the sandbox before exporting any bytes to shared storage.
 	f, err := os.CreateTemp(a.dir, "download-")
 	if err != nil {
-		return err
+		return savedAttachment{}, err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
 	if _, err = signalmeow.DownloadAttachmentWithPointer(ctx, p, nil, f); err != nil {
-		return err
+		return savedAttachment{}, err
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
-		return err
+		return savedAttachment{}, err
 	}
-	return saveAttachment(dst, f)
+	return a.exportAttachment(r.Path, p, f)
 }
 
-func saveAttachment(dst string, f io.Reader) error {
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+func attachmentName(name string, pointer *signalpb.AttachmentPointer) string {
+	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, "\\", "/")))
+	if name == "" || name == "." || name == ".." || name == "/" {
+		name = "zalacznik"
+	}
+	if filepath.Ext(name) == "" {
+		name += attachmentExtension(pointer.GetContentType())
+	}
+	return name
+}
+
+func attachmentExtension(contentType string) string {
+	switch strings.ToLower(strings.TrimSpace(strings.SplitN(contentType, ";", 2)[0])) {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/png":
+		return ".png"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "image/bmp":
+		return ".bmp"
+	case "image/heic", "image/heif":
+		return ".heic"
+	case "image/avif":
+		return ".avif"
+	case "video/mp4":
+		return ".mp4"
+	case "video/quicktime":
+		return ".mov"
+	case "video/webm":
+		return ".webm"
+	case "audio/aac":
+		return ".aac"
+	case "audio/mp4":
+		return ".m4a"
+	case "audio/mpeg":
+		return ".mp3"
+	case "audio/ogg", "application/ogg":
+		return ".ogg"
+	case "audio/wav", "audio/x-wav", "audio/wave":
+		return ".wav"
+	case "application/pdf":
+		return ".pdf"
+	case "application/zip":
+		return ".zip"
+	}
+	return ""
+}
+
+func (a *account) exportAttachment(target string, pointer *signalpb.AttachmentPointer, file io.Reader) (savedAttachment, error) {
+	buffer := bufio.NewReader(file)
+	header, err := buffer.Peek(512)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return savedAttachment{}, err
+	}
+	detected := http.DetectContentType(header)
+	image := strings.HasPrefix(detected, "image/")
+	// The standard sniffer does not recognize ISO image containers.
+	if !image && len(header) >= 12 && string(header[4:8]) == "ftyp" {
+		switch string(header[8:12]) {
+		case "heic", "heix", "hevc", "hevx", "mif1", "msf1":
+			detected, image = "image/heic", true
+		case "avif", "avis":
+			detected, image = "image/avif", true
+		}
+	}
+	declared := strings.ToLower(strings.TrimSpace(strings.SplitN(pointer.GetContentType(), ";", 2)[0]))
+	if !image && strings.HasPrefix(declared, "image/") && attachmentExtension(declared) != "" {
+		return savedAttachment{}, errors.New("Pobrany plik nie zawiera rozpoznawanego zdjęcia.")
+	}
+	folder, name := "downloads", fileName(pointer)
+	if image {
+		folder = "photos"
+	}
+	// Accept an explicit destination from older clients that used the native saver.
+	automatic := target == ""
+	if automatic {
+		name = strings.TrimLeft(name, ".")
+		if name == "" {
+			name = "zalacznik"
+		}
+	} else {
+		folder, name = filepath.Base(filepath.Dir(target)), filepath.Base(target)
+	}
+	if ext := attachmentExtension(detected); image && ext != "" {
+		original := filepath.Ext(name)
+		if !(ext == ".jpg" && strings.EqualFold(original, ".jpeg")) && !strings.EqualFold(original, ext) {
+			name = strings.TrimSuffix(name, original) + ext
+		}
+	} else if filepath.Ext(name) == "" {
+		ext := filepath.Ext(fileName(pointer))
+		if ext == "" {
+			ext = attachmentExtension(detected)
+		}
+		name += ext
+	}
+	if !automatic {
+		target = filepath.Join(filepath.Dir(target), name)
+	} else if image {
+		target, err = a.photoExportPath(name)
+		if errors.Is(err, os.ErrNotExist) {
+			folder = "downloads"
+			target = filepath.Join(a.shared, folder, name)
+		} else if err != nil {
+			return savedAttachment{}, err
+		}
+	} else {
+		target = filepath.Join(a.shared, folder, name)
+	}
+	dst, err := a.sharedPath(target, false)
+	if err != nil {
+		return savedAttachment{}, err
+	}
+	path, err := saveSharedAttachment(dst, buffer, int64(pointer.GetSize()), automatic)
+	if err != nil {
+		return savedAttachment{}, err
+	}
+	return savedAttachment{Name: filepath.Base(path), Folder: folder}, nil
+}
+
+func (a *account) photoExportPath(name string) (string, error) {
+	album, err := a.sharedPath(filepath.Join(a.shared, "photos", photoAlbum), false)
+	if err != nil {
+		return "", err
+	}
+	photos, err := os.OpenRoot(filepath.Dir(album))
+	if err != nil {
+		return "", err
+	}
+	defer photos.Close()
+	if err := photos.Mkdir(photoAlbum, 0755); err == nil {
+		if err := photos.Chmod(photoAlbum, 0755); err != nil {
+			return "", err
+		}
+	} else if !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	info, err := photos.Lstat(photoAlbum)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("Nie można zapisać zdjęcia w albumie SignalBerry.")
+	}
+	return filepath.Join(album, name), nil
+}
+
+func saveSharedAttachment(dst string, data io.Reader, size int64, renameOnConflict bool) (string, error) {
+	// Only publish the final name once all bytes are present and the system
+	// media indexer can read the file.
+	temp, err := os.CreateTemp(filepath.Dir(dst), ".signalberry-save-")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(temp.Name())
+	n, err := io.Copy(temp, data)
+	if err == nil && n != size {
+		err = errors.New("Zapisany załącznik ma nieprawidłowy rozmiar.")
+	}
+	if err == nil {
+		err = temp.Chmod(0644)
+	}
+	if err := errors.Join(err, temp.Close()); err != nil {
+		return "", err
+	}
+
+	ext := filepath.Ext(dst)
+	stem := strings.TrimSuffix(dst, ext)
+	path := dst
+	for suffix := 2; ; suffix++ {
+		err = publishSharedAttachment(temp.Name(), path)
+		if err == nil {
+			return path, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		if !renameOnConflict || suffix > 10000 {
+			return "", errors.New("Plik o tej nazwie już istnieje. Wybierz inną nazwę.")
+		}
+		path = fmt.Sprintf("%s (%d)%s", stem, suffix, ext)
+	}
+}
+
+func publishSharedAttachment(temp, dst string) error {
+	// BB10's Qt copy finishes by renaming a complete file into the album.
+	// Reserve the name first so a second export cannot overwrite a photo.
+	reservation, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(out, f)
-	if err = errors.Join(copyErr, out.Close()); err != nil {
-		os.Remove(dst)
+	if err = reservation.Close(); err == nil {
+		err = os.Rename(temp, dst)
+	}
+	if err != nil {
+		_ = os.Remove(dst)
 	}
 	return err
 }

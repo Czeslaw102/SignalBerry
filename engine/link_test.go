@@ -48,7 +48,7 @@ func TestBootReportsDatabaseAndLocalSocketFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := run(context.Background(), dir, dir, "test", nil); err == nil {
+			if err := run(context.Background(), dir, dir, "test", nil, nil); err == nil {
 				t.Fatal("startup succeeded with an invalid fixture")
 			}
 			got, err := os.ReadFile(filepath.Join(dir, "startup-error"))

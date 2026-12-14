@@ -14,10 +14,14 @@
 class Bridge : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool foreground READ isForeground NOTIFY foregroundChanged)
+    Q_PROPERTY(QVariantList youtubeApps READ youtubeApps NOTIFY youtubeAppsChanged)
+    Q_PROPERTY(QVariantList webApps READ webApps NOTIFY webAppsChanged)
 public:
     explicit Bridge(const QString &language, QObject *parent = 0);
     ~Bridge();
     bool isForeground() const;
+    QVariantList youtubeApps() const { return m_youtubeApps; }
+    QVariantList webApps() const { return m_webApps; }
     Q_INVOKABLE bool hasFile(const QString &path) const;
     Q_INVOKABLE QVariant preview(const QString &path, int limit, bool square = false) const;
     Q_INVOKABLE QVariant sendingIcon();
@@ -29,11 +33,15 @@ public:
     Q_INVOKABLE void retirePage(QObject *page);
     Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE QString messageDisplayText(const QString &text, int footerCells) const;
+    Q_INVOKABLE bool openWebLink(const QUrl &href, const QString &text, const QString &youtubeTarget,
+                                const QString &webTarget);
+    Q_INVOKABLE void refreshLinkApps(bool youtube);
     Q_INVOKABLE QString draftText(const QString &owner, const QString &peer) const;
     Q_INVOKABLE void saveDraft(const QString &owner, const QString &peer, const QString &text);
     Q_INVOKABLE QString request(const QString &operation, QVariantMap arguments);
     Q_INVOKABLE QVariantMap queueMessage(const QVariantMap &arguments);
     Q_INVOKABLE bool cancelVideo(const QString &id);
+    Q_INVOKABLE void cancelCallTest(const QString &id);
     Q_INVOKABLE void tracePage(const QString &stage, QObject *page, int depth);
     Q_INVOKABLE void traceModel(bool begin, int previous, int next, int preserved);
     Q_INVOKABLE QString exportLogs();
@@ -44,7 +52,11 @@ signals:
     void foregroundChanged();
     void draftSent(QString owner, QString peer);
     void notificationOpened(QString owner, QString peer);
+    void callNotificationOpened(QString owner, QString peer, QString token);
     void systemVideoError();
+    void webLinkError();
+    void youtubeAppsChanged();
+    void webAppsChanged();
     void uploadProgress(QString id, QVariantMap progress);
     void result(QString id, QString operation, QVariant data, QString error);
 private slots:
@@ -55,6 +67,8 @@ private slots:
     void timedOut();
     void invokeFinished();
     void systemVideoFinished();
+    void webLinkFinished();
+    void linkAppsFinished();
     void invoked(const bb::system::InvokeRequest &request);
     void appShown();
     void appHidden();
@@ -68,10 +82,15 @@ private:
     void launch();
     void launchWorker();
     void reportIPCFailure(QObject *socket, const QString &reason);
+    void invokeWebLink(const QUrl &url, const QString &target);
     QString unavailable() const;
     const QString m_language;
     QVariant m_sendingIcon;
     bb::system::InvokeManager invoker;
+    QVariantList m_youtubeApps;
+    QVariantList m_webApps;
+    bool m_youtubeQueryPending;
+    bool m_webQueryPending;
     QElapsedTimer lastLaunch;
     QElapsedTimer launchWindow;
     QElapsedTimer workerLaunch;

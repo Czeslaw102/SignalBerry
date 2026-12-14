@@ -1,0 +1,122 @@
+--- a/pkg/signalmeow/receiving.go
++++ b/pkg/signalmeow/receiving.go
+@@ -380,7 +380,8 @@
+ 
+ 	if envelope.GetType() == signalpb.Envelope_SERVER_DELIVERY_RECEIPT {
+ 		if sourceServiceID.Type == libsignalgo.ServiceIDTypeACI && sourceServiceID.UUID != uuid.Nil && !cli.handleEvent(&events.Receipt{
+-			Sender: sourceServiceID.UUID,
++			Sender:          sourceServiceID.UUID,
++			ServerTimestamp: envelope.GetServerTimestamp(),
+ 			Content: &signalpb.ReceiptMessage{
+ 				Type:      signalpb.ReceiptMessage_DELIVERY.Enum(),
+ 				Timestamp: []uint64{envelope.GetClientTimestamp()},
+@@ -650,8 +651,9 @@
+ 			return nil
+ 		}
+ 		handlerSuccess = cli.handleEvent(&events.Receipt{
+-			Sender:  theirServiceID.UUID,
+-			Content: content.ReceiptMessage,
++			Sender:          theirServiceID.UUID,
++			Content:         content.ReceiptMessage,
++			ServerTimestamp: envelope.GetServerTimestamp(),
+ 		})
+ 	case *signalpb.Content_TypingMessage:
+ 		var groupID types.GroupIdentifier
+@@ -772,6 +774,16 @@
+ 			if err != nil && !errors.Is(err, ErrEmptyUUIDInput) {
+ 				log.Err(err).Msg("Sync message destination parse error")
+ 			}
++			// A direct sent transcript may carry the destination only in its
++			// successful delivery record. Never guess across multiple recipients.
++			statuses := syncSent.GetUnidentifiedStatus()
++			if syncDestinationServiceID.IsEmpty() && len(statuses) == 1 &&
++				syncSent.GetMessage().GetGroupV2() == nil && syncSent.GetEditMessage().GetDataMessage().GetGroupV2() == nil {
++				fallback, parseErr := ParseStringOrBinaryServiceID(statuses[0].GetDestinationServiceId(), statuses[0].GetDestinationServiceIdBinary())
++				if parseErr == nil {
++					syncDestinationServiceID = fallback
++				}
++			}
+ 			if syncSent.GetDestinationE164() != "" && !syncDestinationServiceID.IsEmpty() {
+ 				aci, pni := syncDestinationServiceID.ToACIAndPNI()
+ 				_, err = cli.Store.RecipientStore.UpdateRecipientE164(ctx, aci, pni, syncSent.GetDestinationE164())
+@@ -803,10 +815,23 @@
+ 			if syncDestinationServiceID.IsEmpty() && syncSent.GetMessage().GetGroupV2() == nil && syncSent.GetEditMessage().GetDataMessage().GetGroupV2() == nil {
+ 				log.Warn().Msg("sync message sent destination is nil")
+ 			} else if syncSent.Message != nil {
+-				// TODO handle expiration start ts, and maybe the sync message ts?
+-				cli.incomingDataMessage(ctx, syncSent.Message, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false, nil)
++				message := syncSent.GetMessage()
++				if message.GetTimestamp() == 0 && syncSent.GetTimestamp() != 0 {
++					message = proto.CloneOf(message)
++					message.Timestamp = proto.Uint64(syncSent.GetTimestamp())
++				}
++				var recipients []uuid.UUID
++				if message.GetGroupV2() != nil {
++					for _, status := range statuses {
++						id, parseErr := ParseStringOrBinaryServiceID(status.GetDestinationServiceId(), status.GetDestinationServiceIdBinary())
++						if parseErr == nil && id.Type == libsignalgo.ServiceIDTypeACI && id.UUID != uuid.Nil {
++							recipients = append(recipients, id.UUID)
++						}
++					}
++				}
++				handlerSuccess, _ = cli.incomingDataMessage(ctx, message, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false, nil, recipients...)
+ 			} else if syncSent.EditMessage != nil {
+-				cli.incomingEditMessage(ctx, syncSent.EditMessage, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false)
++				handlerSuccess, _ = cli.incomingEditMessage(ctx, syncSent.EditMessage, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false)
+ 			}
+ 		}
+ 	case *signalpb.SyncMessage_Contacts_:
+@@ -1097,6 +1122,7 @@
+ 	serverTimestamp uint64,
+ 	isBlocked bool,
+ 	envelope *signalpb.Envelope,
++	syncedGroupRecipients ...uuid.UUID,
+ ) (handlerSuccess, sendDeliveryReceipt bool) {
+ 	// If there's a profile key, save it
+ 	if len(dataMessage.ProfileKey) == libsignalgo.ProfileKeyLength {
+@@ -1160,8 +1186,9 @@
+ 		}), true
+ 	} else {
+ 		return cli.handleEvent(&events.ChatEvent{
+-			Info:  evtInfo,
+-			Event: dataMessage,
++			Info:                  evtInfo,
++			Event:                 dataMessage,
++			SyncedGroupRecipients: syncedGroupRecipients,
+ 		}), true
+ 	}
+ }
+--- a/pkg/signalmeow/events/message.go
++++ b/pkg/signalmeow/events/message.go
+@@ -55,8 +55,13 @@
+ }
+ 
+ type ChatEvent struct {
+-	Info  MessageInfo
+-	Event signalpb.ChatEventContent
++	Info                  MessageInfo
++	Event                 signalpb.ChatEventContent
++	SyncedGroupRecipients []uuid.UUID
++}
++
++func (c *ChatEvent) GroupRecipients() []uuid.UUID {
++	return c.SyncedGroupRecipients
+ }
+ 
+ type DecryptionError struct {
+@@ -66,8 +71,13 @@
+ }
+ 
+ type Receipt struct {
+-	Sender  uuid.UUID
+-	Content *signalpb.ReceiptMessage
++	Sender          uuid.UUID
++	Content         *signalpb.ReceiptMessage
++	ServerTimestamp uint64
++}
++
++func (r *Receipt) ReceiptServerTimestamp() uint64 {
++	return r.ServerTimestamp
+ }
+ 
+ type ViewOnceOpen struct {

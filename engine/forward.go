@@ -8,27 +8,22 @@ import (
 	"os"
 	"time"
 
-	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"google.golang.org/protobuf/proto"
 )
 
-func (a *account) forward(ctx context.Context, cli *signalmeow.Client, r command) error {
+func (a *account) forward(ctx context.Context, cli *signalmeow.Client, r command, uploadLimit int64) error {
 	stamp := r.sendTime(time.Now())
-	peer, err := libsignalgo.ServiceIDFromString(r.Destination)
-	if err != nil || peer.IsEmpty() {
-		return errors.New("Wybierz odbiorcę przekazywanej wiadomości.")
-	}
 	var body string
-	if err = a.db.QueryRowContext(ctx, "SELECT body FROM live_message WHERE owner=? AND peer=? AND id=?",
+	if err := a.db.QueryRowContext(ctx, "SELECT body FROM live_message WHERE owner=? AND peer=? AND id=?",
 		r.Owner, r.Peer, r.Message).Scan(&body); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("Wiadomość do przekazania jest niedostępna.")
 		}
 		return err
 	}
-	target, err := a.sendDestination(ctx, cli, r.Owner, peer)
+	target, err := a.sendDestination(ctx, cli, r.Owner, r.Destination)
 	if err != nil {
 		return err
 	}
@@ -52,7 +47,7 @@ func (a *account) forward(ctx context.Context, cli *signalmeow.Client, r command
 	m := &signalpb.DataMessage{Timestamp: proto.Uint64(stamp), Body: proto.String(body)}
 	for _, id := range files {
 		r.Attachment = id
-		p, err := a.forwardAttachment(ctx, cli, r)
+		p, err := a.forwardAttachment(ctx, cli, r, uploadLimit)
 		if err != nil {
 			return err
 		}
@@ -66,17 +61,20 @@ func (a *account) forward(ctx context.Context, cli *signalmeow.Client, r command
 		r.Owner, r.Peer, r.Message).Scan(&live); err != nil {
 		return errors.New("Wiadomość do przekazania jest niedostępna.")
 	}
-	return a.sendData(ctx, cli, r.Owner, peer.String(), target, m)
+	return a.sendData(ctx, cli, r.Owner, r.Destination, target, m)
 }
 
-func (a *account) forwardAttachment(ctx context.Context, cli *signalmeow.Client, r command) (*signalpb.AttachmentPointer, error) {
+func (a *account) forwardAttachment(ctx context.Context, cli *signalmeow.Client, r command, uploadLimit int64) (*signalpb.AttachmentPointer, error) {
 	_, p, _, err := a.attachment(ctx, r.Owner, r)
 	if err != nil {
 		return nil, err
 	}
 	size := int64(p.GetSize())
-	if size <= 0 || size > maxUpload || len(p.GetKey()) != 64 || len(p.GetDigest()) != 32 {
-		return nil, errors.New("Załącznik jest niedostępny lub przekracza limit 90 MiB.")
+	if size <= 0 || len(p.GetKey()) != 64 || len(p.GetDigest()) != 32 {
+		return nil, errors.New("Załącznik nie jest już dostępny.")
+	}
+	if size > uploadLimit {
+		return nil, attachmentSizeError(uploadLimit)
 	}
 	f, err := os.CreateTemp(a.dir, "forward-")
 	if err != nil {
@@ -90,5 +88,5 @@ func (a *account) forwardAttachment(ctx context.Context, cli *signalmeow.Client,
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return a.uploadMedia(ctx, snapshotAttachmentConnection(cli), f, size, p, nil)
+	return a.uploadMedia(ctx, snapshotAttachmentConnection(cli), f, size, uploadLimit, p, nil)
 }

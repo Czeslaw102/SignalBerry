@@ -4,22 +4,27 @@ SignalBerry is an independent, native Signal linked-device client for BlackBerry
 
 Installation, QR linking, contact sync, text messages, attachments, and Hub integration have been exercised on physical BlackBerry hardware.
 
+This README describes source version **0.4.96**. The corresponding development BAR, **0.4.96.106**, was built with experimental one-to-one voice calls enabled.
+
 ## Features
 
 - **Link by QR code.** Add the BlackBerry under **Linked Devices** in the official Signal app on your primary phone. SignalBerry saves the linked session locally and reuses it when reopened.
 - **Individual chats.** Sync contacts from your Signal account and start searching as soon as you open the contact picker. The chat menu searches local history and lists active pins. The chat loads older messages as you scroll.
+- **Group chats.** Create a group, review or accept invitations, join via a Signal link, and send text, photos, and other attachments. The group profile supports editing the name, description, and photo, member invitations and approvals, admin roles, removal and blocking, group permissions, and a shareable link or QR code. Group conversations support mentions, polls, and admin message deletion. The timeline shows membership and settings changes received by the client. In group chats and on the conversation list, the delivery and read indicators advance when the first recipient confirms that stage. Open **Message info** on a message you sent to see the available confirmations and times for each recipient. [Signal group chat features](https://support.signal.org/hc/en-us/articles/360007319331-Group-chats) · [Signal read receipts](https://support.signal.org/hc/en-us/articles/360007059812-Read-Receipts)
+- **Links.** Tap a web link in a chat to open it. Under **Settings → Chats**, choose separate apps for regular links and YouTube video links. YouTube videos use Tube by default when available. The BlackBerry Browser handles links when the chosen app is unavailable.
 - **Message status and actions.** Outgoing text appears immediately with a pending indicator. The chat and conversation list show sent, delivered, and read indicators as confirmations arrive. Message info shows the send time, the incoming receive time and the times this client recorded outgoing confirmations, where available. Read receipts follow the account's privacy setting. Message actions also include quoting, forwarding, reacting, pinning, editing, and deleting where applicable.
-- **Attachments.** Send photos, videos, audio files, and documents up to 90 MiB per file. Open photo thumbnails in a zoomable viewer and play supported videos from the chat. Videos show compression progress and uploaded MB. You can cancel an active video transfer from the chat. Closing the UI cancels the transfer. Attachments can also be saved to shared storage.
-- **BlackBerry Hub.** SignalBerry has its own Hub tab with contact names and optional message previews. Tap an item to open the conversation. The app also supports read and delete actions in the Hub, along with configurable sound and banner alerts.
+- **Attachments.** Send photos, videos, audio files, and documents up to Signal's current upload limit. SignalBerry calculates the largest original file that fits after padding and encryption. It uses a 200 MiB encrypted limit until it receives Signal's configuration. Open photo thumbnails in a zoomable viewer and play supported videos from the chat. Videos show compression progress and uploaded MB. You can cancel an active video transfer from the chat. Closing the UI cancels the transfer. Attachments can also be saved to shared storage.
+- **BlackBerry Hub.** SignalBerry has its own Hub tab with contact names, optional message previews, and missed-call entries. Tap a message or missed call to open its conversation. Use **Select More** to mark several entries as read or unread, or remove their notifications. **Mark Prior Read** applies to entries up to the selected date. Marking an item as unread changes its local Hub state. Deleting a Hub entry removes its notification from the Hub. The action labels follow the app language.
+- **Voice calls.** The [experimental build](#experimental-voice-calls) supports incoming and outgoing one-to-one calls, a local call history, and a collapsible call screen. You can use other parts of the app during a call.
 - **Cascades interface.** The emoji picker remembers frequently used emoji. Unsent drafts are saved per conversation, and Enter-to-send is configurable. Settings also include theme, text size, 12- or 24-hour time, and English or Polish.
 
 Before sending a video, choose compression or the original video. For compression, pick **Standard** or **High**. **Ask every time** applies the selection to the current video. **Remember my choice** saves the sending mode and the selected compression quality. You can change these preferences under **Settings → Data and storage**.
 
-Compression tries the hardware codec first for compatible H.264 MP4 and MOV files with AAC audio or no audio. It keeps the original picture dimensions for compatible files up to 720p in **Standard** and up to 1080p in **High**, subject to the device codec. Both presets keep the original timing up to 30 fps. The bitrate depends on the preset, resolution and size available for the clip. The software encoder handles other formats or hardware failures when time remains. Compression allows up to 110 seconds for videos that fit the 90 MiB upload limit and up to six minutes above that limit. If a smaller video cannot be prepared, the chat retains the attachment for another attempt.
+Compression tries the hardware codec first for compatible H.264 MP4 and MOV files with AAC audio or no audio. It keeps the original picture dimensions for compatible files up to 720p in **Standard** and up to 1080p in **High**, subject to the device codec. Both presets keep the original timing up to 30 fps. The bitrate depends on the preset, resolution and size available for the clip. The software encoder handles other formats or hardware failures when time remains. Compression allows up to 110 seconds for videos that fit the upload limit and up to six minutes above that limit. If a smaller video cannot be prepared, the chat retains the attachment for another attempt.
 
 The software encoder uses ARM NEON acceleration on supported devices and scales to fit within 640 × 360 in Standard or 854 × 480 in High. SignalBerry preserves orientation and copies AAC audio or converts supported audio formats to AAC. If the software H.264 process crashes, SignalBerry retries with MPEG-4 Simple Profile within the same time limit. The app uses the compressed MP4 when it is at least 10% smaller and fits the upload limit. The chat shows how many MB have been transferred and the total file size.
 
-SignalBerry starts collecting chat history after linking. Current limitations include group chats, primary account registration, pre-link history import, view-once media, and disappearing messages. Sending is disabled in a conversation when SignalBerry detects an active disappearing-message timer.
+SignalBerry starts collecting chat history after linking. Current limitations include group calls, video calls, primary account registration, pre-link history import, view-once media, and disappearing messages. Sending is disabled in a conversation when SignalBerry detects an active disappearing-message timer.
 
 ## Install and link
 
@@ -38,29 +43,35 @@ To verify a contact's identity, tap the chat header and open **Safety number**. 
 | --- | --- |
 | Cascades UI | The [C++ and Qt bridge](app/src/Bridge.cpp) connects the [QML screens](app/assets) to the local service. It handles chats, settings, pairing, and media viewers. |
 | Go service | [The engine](engine) handles Signal provisioning and messaging through `signalmeow` and `libsignalgo`. It also manages contact sync, message history, media, and reconnects. No Matrix server or SignalBerry relay is required. |
-| Native helpers | [The Hub helper](app/src/HubNotify.c) talks to the BlackBerry unified data source. [`video-openmax`](scripts/video-openmax-main.c) uses the device's OpenMAX IL codecs for hardware compression. [`video-thumbnailer`](scripts/video-thumbnailer.c) handles software compression with FFmpeg and OpenH264, thumbnail generation, media probing, and MP4 remuxing. |
+| Native helpers | [The Hub helper](app/src/HubNotify.c) talks to the BlackBerry Unified Data Source. [The notification helper](app/src/CallPreview.cpp) posts the incoming-call banner, checks the display state, and handles call vibration. [`video-openmax`](scripts/video-openmax-main.c) uses the device's OpenMAX IL codecs for hardware compression. [`video-thumbnailer`](scripts/video-thumbnailer.c) handles software compression with FFmpeg and OpenH264, thumbnail generation, media probing, and MP4 remuxing. |
 | BAR manifest | [The application descriptor](app/bar-descriptor.xml) declares separate UI and headless service entry points, invocation targets for chat and service actions, and the native assets included in the BAR. |
 
-The UI and service exchange newline-delimited JSON over a Unix domain socket in the private app sandbox. The Go process is the only process that opens the SQLite store. Signal traffic is end-to-end encrypted, while local message history is stored in readable form inside the app sandbox. Cached media and drafts also stay in app storage. Saving attachments or exporting logs writes files to shared storage.
+The UI and service exchange newline-delimited JSON over a Unix domain socket in the private app sandbox. The Go process is the only process that opens the SQLite store. Signal traffic is end-to-end encrypted, while local message history is stored in readable form inside the app sandbox. Cached media and drafts also stay in app storage. Saving a photo puts it in **Photos → SignalBerry** (`shared/photos/SignalBerry`). BlackBerry 10 shows this folder as an album in Pictures after the first photo is saved. Other attachments and exported logs go to **Downloads**. Saving the same attachment again adds a number to the new filename.
 
 ### Startup and background reception
 
 When SignalBerry opens, the UI first connects to the local service. If the service is absent, the UI asks BlackBerry's Invocation Framework to start `org.signalberry.client.service`. If that fails, the UI can launch the bundled `signalberryd` as a child process. The fallback process exits when the UI closes. A single-instance lock keeps the two launch paths from running competing services.
 
-To request startup after a reboot, enable **Settings → Notifications → Start on boot**. BlackBerry 10 then uses a repeating timer to try the service target every six minutes. The setting is off by default. Background delivery depends on the system allowing the headless process to run and on its network connection. On reconnect, the service receives messages still queued by Signal and updates the local history.
+To request startup after a reboot, enable **Settings → Notifications → Start on boot**. BlackBerry 10 then uses a repeating timer to try the service target every six minutes. The setting is off by default. Background delivery depends on the system allowing the headless process to run and on its network connection. On reconnect, the service adds the messages and sent attachments still queued for this device to the local history. Received messages use their Signal server time for the timeline. Messages sent from another linked device use the original send time when available. Message details retain the wire timestamp.
+
+The service allows up to 15 seconds for each Signal WebSocket handshake and waits at most 25 seconds between attempts after a network error. Bringing SignalBerry back to the foreground can advance a pending network retry. Server-imposed backoff is respected. [Reconnect patch](scripts/ports/mautrix-signal-reconnect.patch)
+
+In **Settings → Notifications**, you can control message previews and alerts. The active BB10 notification profile and lock-screen settings control how the phone presents them. If the display remains off after a Hub alert, the service can request one additional silent system notification for an incoming message or call. The original entry stays in the SignalBerry Hub tab.
 
 ### Diagnostics
 
 Log collection is off by default. Turn on **Settings → Data and storage → Collect diagnostic logs** before reproducing an issue.
 
 - `Downloads/SignalBerry/ui.log` records interface events, local request timings, memory measurements, and available crash details.
-- `Downloads/SignalBerry/service.log` records service startup and Signal connection events. Each process keeps one rotated copy with the suffix `.previous.log`.
+- `Downloads/SignalBerry/service.log` records startup, Signal connection events, Hub alert requests, and display-state and notification results. Call diagnostics include relay setup, packet arrival gaps, jitter, round-trip delay, audio buffer drops, and microphone and playback shutdown results. Each process keeps one rotated copy with the suffix `.previous.log`.
 - In the conversation list, choose **Export logs** from the overflow menu to create `Downloads/signalberry-diagnostyka-*.txt`. This combines available logs, including UI and service logs saved to the app's private fallback directories. Records omit message bodies, contact details, and pairing codes.
 - On the device, `slog2info -b signalberry` can show the UI's system log buffer. A line containing `ui previous outcome=interrupted` means that the previous UI process left no recorded shutdown or captured crash signal.
 
 ## Build for BlackBerry 10
 
 Run the commands from the repository root on a Linux build host. The resulting BAR targets BlackBerry 10.3 on ARMv7.
+
+The repository contains the app sources, build scripts, porting patches, and licenses. The build creates the QR encoder directory and generated emoji assets from pinned upstream sources. Prepare the SDK, QNX toolchains, and target FFI archive separately.
 
 ### Prerequisites
 
@@ -78,6 +89,8 @@ Once you have the target Rust archive, combine it with the BB10 compatibility ob
 CC=/path/to/bb10-clang ./scripts/ports/assemble-ffi.sh \
   build/ffi /path/to/libsignal_ffi.a
 ```
+
+For a separate BoringSSL build on the `nto65` target, apply the [BoringSSL binding patch](scripts/ports/boring-sys-bb10.patch) at the root of the Boring checkout used by libsignal's lockfile at commit `cf8e8093c66fc8b446a2d5bd64a485dc02053473`. The patch leaves the static SSL and crypto archives for the final assembly step. Pass `/path/to/libssl.a /path/to/libcrypto.a` after the Rust archive in the command above.
 
 ### Compile and package
 
@@ -99,7 +112,7 @@ python3 ./scripts/check-bb10-elf.py "$QNX_TARGET"
 
 If the backend or video helper links against a shared GCC runtime, put the matching ARMv7 `libstdc++.so.6` and `libgcc_s.so.1` in `build/runtime/` before running the ELF check and packaging. The ELF check compares dependencies and strong imports against the SDK and bundled libraries. Testing on a device is still needed to verify runtime behavior.
 
-The package script writes `build/signalberry.bar`. It uses `build/buildid.txt` to increment the fourth version component for upgrades. Keep that counter when producing successive BARs. The first three version components and the app identity come from [the BAR descriptor](app/bar-descriptor.xml).
+The package script writes `build/signalberry.bar`. The first three version components and the app identity come from [the BAR descriptor](app/bar-descriptor.xml), and `build/buildid.txt` supplies the fourth component. Keep that counter when producing successive BARs. To upgrade an installed copy with the same first three components from a fresh checkout, seed the counter with a fourth component greater than the one already installed.
 
 ### Video compression build
 
@@ -131,18 +144,55 @@ To run the host service with persistent state, pass dedicated private and shared
 ./build/signalberryd-linux -foreground -data /path/to/private-state -shared /path/to/shared-files
 ```
 
+## Experimental voice calls
+
+The experimental BAR supports incoming and outgoing voice calls in one-to-one chats with Signal users. Use the phone button in a chat to start a call. An incoming call shows the caller's name and a slider to answer or decline. When the app is in the background and the display is active and unlocked, BB10 can show a tappable banner. On the lock screen, the call appears as an alert in the SignalBerry account. Tap either alert to open the call screen directly while the phone is ringing. An alert for a missed call opens the conversation, where the missed call also appears in the timeline. The BB10 phone profile controls the ringtone and vibration.
+
+Tap the round minimize button to keep using SignalBerry during a call. A bar at the top of the app shows who is calling or the name and elapsed time of the active call. Tap the bar to return to the full call screen. The message button on the incoming-call screen opens the caller's chat while the phone continues ringing.
+
+Use the native side menu to switch between **Chats** and **Calls**. **Calls** lists the direction, time, outcome and duration of calls recorded by SignalBerry. Select an entry to open its conversation or use **New call** to call a contact. The same entries appear in the chat timeline. Call history is stored locally from the first call handled by this version. [HyperBerry side menu](https://github.com/zsavajji/hyperberry/blob/47635308a4b3ad58bac0766651f0e9b1e8bc2947/app/assets/main.qml)
+
+The linked device exchanges RingRTC V4 signalling and establishes an ICE path through a Signal TURN relay. After acceptance, a BB10 helper opens the microphone and earpiece using the same PCM and audio routing interfaces as HyperBerry. The helper encodes and decodes Opus while the engine protects the packets with SRTP. [RingRTC calling protocol](https://github.com/signalapp/ringrtc/blob/v2.74.0/src/rust/src/core/connection.rs) · [Pion ICE](https://github.com/pion/ice/tree/v4.4.8) · [Pion SRTP](https://github.com/pion/srtp/tree/v3.0.5)
+
+For troubleshooting, enable **Collect diagnostic logs** in **Data and storage**, repeat the test, then use **Export logs** from the conversation list menu. The report in Downloads includes the network and audio measurements listed under [Diagnostics](#diagnostics). Call diagnostics omit credentials, IP addresses, and contact identifiers.
+
+For a BAR with calls, use the environment and the video helper and UI commands from [Compile and package](#compile-and-package). Then build the call engine and audio helper and package them with the commands below. The engine builds apply the sent-message sync, group management, and reconnect patches to a temporary copy of the pinned `mautrix-signal` module. The experimental script also applies the call signalling patch.
+
+```sh
+./scripts/build-call-probe.sh bb10
+BB10_AUDIO_CC="$CC" ./scripts/build-call-audio.sh
+./scripts/package.sh --call-test
+```
+
+This packages `build/signalberryd-call-probe` as the service and includes the Opus audio helper and microphone permission. The plain `package.sh` command uses the regular messaging engine.
+
+For signalling tests on Linux, build and run the host probe with a private data directory linked to a test account and the ACI UUID of a separate test contact. The engine lock permits one running process per data directory.
+
+```sh
+SIGNAL_FFI_DIR=/path/to/linux-ffi ./scripts/build-call-probe.sh linux
+./build/signalberryd-call-probe-linux -foreground -data /path/to/test-state \
+  -shared /path/to/test-files -call-probe-peer "$TEST_PEER_ACI"
+python3 ./scripts/check-calling.py /path/to/test-state
+```
+
+Place a voice call from the test contact in the official Signal app to observe the offer, ICE candidates and hangup. Add `--reply-busy "$TEST_PEER_ACI"` to test an outbound `Busy` message in response to an offer. The probe displays event metadata and keeps the signalling payloads in a short in-memory queue. The socket operations are `callSignals` with `owner` and an `after` sequence cursor, and `callSignal` with `owner`, `peer` and a base64-encoded `CallMessage` in `callSignal`.
+
 ## Script reference
 
 | Script | What it does |
 | --- | --- |
-| [`scripts/build-ui.sh`](scripts/build-ui.sh) | Fetches the QR and emoji assets and OpenMAX IL headers, compiles the English Qt translation, and builds the Cascades library, Hub helper, emoji resource and OpenMAX hardware video helper under `build/ui/`. |
+| [`scripts/build-ui.sh`](scripts/build-ui.sh) | Fetches the QR and emoji assets and OpenMAX IL headers, compiles the English Qt translation, and builds the Cascades library, Hub and notification helpers, emoji resource, and OpenMAX hardware video helper under `build/ui/`. |
 | [`scripts/build-engine.sh`](scripts/build-engine.sh) | Cross-compiles the Go service for QNX/ARMv7 with cgo and the target FFI archive. It checks that the resulting `build/signalberryd` uses the QNX loader. |
 | [`scripts/build-video-thumbnailer.sh`](scripts/build-video-thumbnailer.sh) | Fetches and verifies FFmpeg 7.1.3 and OpenH264 2.6.0, builds `build/video-thumbnailer` for BB10 with the target C and C++ compilers, and prepares FFmpeg for the OpenMAX build. |
 | [`scripts/build-openmax-ffmpeg.sh`](scripts/build-openmax-ffmpeg.sh) | Builds the position-independent FFmpeg libraries that the official NDK links into the OpenMAX helper. Called by `build-video-thumbnailer.sh`. |
-| [`scripts/check-bb10-elf.py`](scripts/check-bb10-elf.py) | Checks shared-library dependencies and unresolved strong symbols in the device binaries and bundled runtime against the BB10 SDK. Takes `QNX_TARGET` as its argument. |
-| [`scripts/package.sh`](scripts/package.sh) | Checks the target binaries, embedded translation, and single emoji resource bundle. Packages the app, verifies the BAR contents and icons, and advances the build version. |
+| [`scripts/check-bb10-elf.py`](scripts/check-bb10-elf.py) | Checks dependencies and strong imports for the regular engine, Cascades library, Hub helper, and video helpers against the BB10 SDK and bundled runtime. Takes `QNX_TARGET` as its argument. |
+| [`scripts/package.sh`](scripts/package.sh) | Packages the app, verifies the BAR contents and icons, and advances the build version. Pass `--call-test` to bundle the experimental call engine. |
 | [`scripts/build-host.sh`](scripts/build-host.sh) | Builds the service for the Linux host and runs the Go tests with the host FFI archive. |
 | [`scripts/check-link.py`](scripts/check-link.py) | Runs a provisioning smoke test against Signal using a temporary app-data directory. |
+| [`scripts/build-call-probe.sh`](scripts/build-call-probe.sh) | Builds the experimental call signalling engine for Linux or BB10. |
+| [`scripts/ports/prepare-mautrix-signal.sh`](scripts/ports/prepare-mautrix-signal.sh) | Copies the pinned Go module to a private build directory and applies the sync, group, and reconnect patches. |
+| [`scripts/build-call-audio.sh`](scripts/build-call-audio.sh) | Verifies and cross-compiles libopus and links the BB10 voice capture and playback helper. Set `BB10_AUDIO_CC` to select the BB10 C compiler wrapper. |
+| [`scripts/check-calling.py`](scripts/check-calling.py) | Watches call signalling for a linked test account and can send a `Busy` response. |
 | [`scripts/fetch-qrcodegen.sh`](scripts/fetch-qrcodegen.sh) | Downloads the pinned Nayuki C QR encoder and verifies its sources under `lib/qrcodegen/`. |
 | [`scripts/fetch-emoji.sh`](scripts/fetch-emoji.sh) | Verifies the pinned Noto Color Emoji font, generates the font and image resources, and writes the Qt resource manifest under `build/emoji/`. |
 | [`scripts/fetch-omxil.sh`](scripts/fetch-omxil.sh) | Downloads and verifies the pinned OpenMAX IL 1.1.2 headers under `build/port/omxil/`. It is called by `build-ui.sh`. |
@@ -159,6 +209,8 @@ The rest of [`scripts/ports/`](scripts/ports) contains toolchain patches, C comp
 - **Noto Color Emoji** supplies the font and picker imagery generated during the build. [Pinned Noto Emoji sources](https://github.com/googlefonts/noto-emoji/tree/e20cbc2bbec1926686be9f9bee7d1d2cfa1fea0e) · [SIL Open Font License](licenses/NotoColorEmoji-OFL.txt)
 - **FFmpeg 7.1.3** supplies the codecs and container support for the video helper. The BAR includes the LGPL notice. [FFmpeg 7.1.3 source archive](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz) · [LGPL 2.1 notice](app/assets/FFmpeg-LGPL-2.1.txt)
 - **OpenH264 2.6.0** encodes videos for upload. [OpenH264 source release](https://github.com/cisco/openh264/releases/tag/v2.6.0) · [License notice](app/assets/OpenH264-LICENSE.txt)
+- **Pion ICE and TURN** handle connectivity checks for experimental calls. [Pion ICE source](https://github.com/pion/ice/tree/v4.4.8) · [License notices](app/assets/Call-Networking-LICENSES.txt)
+- **Opus 1.5.2** encodes and decodes voice audio. [Opus source release](https://opus-codec.org/release/stable/2024/04/12/libopus-1_5_2.html) · [License notice](app/assets/Opus-LICENSE.txt)
 - **QNX and BB10 toolchain ports** make the Go service and its Rust dependency buildable for the target. [Go for QNX](https://github.com/XIAZY/go-qnx) · [Go system packages for QNX](https://github.com/XIAZY/go-sys-qnx) · [Rust QNX ARMv7 port](https://github.com/luka-dev/qnx65-armv7-toolchain/tree/baa45224f18ae6b13c2e9c77c6663bb8181eb6a1/rust) · [GCC 9 for BB10](https://github.com/extrowerk/bb10-gcc9)
 
 SignalBerry's source is released under the [GNU Affero General Public License v3.0](LICENSE). Upstream components retain their respective licenses.

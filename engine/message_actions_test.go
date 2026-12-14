@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"go.mau.fi/mautrix-signal/pkg/libsignalgo"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -124,11 +123,7 @@ func TestCachedPhotoIsPrivateAndDeletedWithMessage(t *testing.T) {
 		t.Fatal("found photo from another account")
 	}
 	r.Owner, r.Op, r.Message = owner, "deleteLocal", msg.ID
-	id, err := libsignalgo.ServiceIDFromString(peer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := a.messageAction(ctx, nil, id, r); err != nil {
+	if err := a.messageAction(ctx, nil, r); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -176,6 +171,27 @@ func TestReturnToForegroundRequestsOneHealthCheck(t *testing.T) {
 	a.setVisible(foreground)
 	if len(a.resumeCheck) != 0 {
 		t.Fatal("regular poll requested another connection check")
+	}
+}
+
+func TestForegroundAdvancesAnOfflineReceiveLoop(t *testing.T) {
+	a := &account{state: status{Owner: "A", State: "offline"}, resumeCheck: make(chan string, 1)}
+	foreground := command{Owner: "A", Visible: true}
+	for _, last := range []time.Time{{}, time.Now().Add(-time.Hour)} {
+		a.lastForeground = last
+		a.setVisible(foreground)
+		select {
+		case owner := <-a.resumeCheck:
+			if owner != "A" {
+				t.Fatalf("retry owner = %q", owner)
+			}
+		default:
+			t.Fatal("foreground did not request an earlier retry while offline")
+		}
+		a.setVisible(foreground)
+		if len(a.resumeCheck) != 0 {
+			t.Fatal("regular foreground polling requested another retry")
+		}
 	}
 }
 

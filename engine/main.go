@@ -39,11 +39,18 @@ type command struct {
 	Automatic        bool
 	Remove           bool
 	Destination      string
+	Members          []string
+	Description      string
+	Options          []string
+	Votes            []uint32
+	Multiple         bool
 	Poster           string
 	VideoCompression string
 	VideoQuality     string
 	Language         language
 	ReportProgress   bool
+	CallSignal       []byte
+	After            uint64
 	progress         func(uploadProgress)
 }
 
@@ -71,7 +78,7 @@ func (r command) cancellableVideo() bool {
 	return r.Op == "send" && r.Path != "" && (r.VideoCompression == "compress" || r.VideoCompression == "original")
 }
 
-func waitForVideoCancel(conn net.Conn, cancel context.CancelFunc) {
+func waitForRequestCancel(conn net.Conn, cancel context.CancelFunc) {
 	// A request decoder may finish before the newline after the JSON arrives.
 	var message [1]byte
 	for {
@@ -101,25 +108,30 @@ func main() {
 	dir := flag.String("data", filepath.Join(home, "signalberry"), "private session directory")
 	shared := flag.String("shared", filepath.Join(home, "../shared"), "directory for selected media files")
 	child := flag.Bool("foreground", false, "run as a child of the SignalBerry interface")
+	callPeer := flag.String("call-probe-peer", "", "enable experimental call signalling with this Signal ACI")
 	flag.Parse()
+	probe, err := configureCallProbe(*callPeer)
+	if err != nil {
+		log.Fatal(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var invocations chan hubInvocation
 	if !*child {
 		invocations = make(chan hubInvocation, 32)
-		startNavigator(stop, invocations)
+		startNavigator(ctx, stop, invocations)
 	}
 	debug.SetMemoryLimit(20 << 20)
 	mode := "headless"
 	if *child {
 		mode = "ui-child"
 	}
-	if err = run(ctx, *dir, *shared, mode, invocations); err != nil {
+	if err = run(ctx, *dir, *shared, mode, invocations, probe); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, dir, shared, mode string, invocations <-chan hubInvocation) (err error) {
+func run(ctx context.Context, dir, shared, mode string, invocations <-chan hubInvocation, probe *callProbe) (err error) {
 	dir, err = filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -152,7 +164,7 @@ func run(ctx context.Context, dir, shared, mode string, invocations <-chan hubIn
 			diagnose(ctx, "service startup failed stage=%s error=%s", starting, diagnosticError(err))
 		}
 	}()
-	a, err := openAccount(ctx, dir, shared)
+	a, err := openAccountWithCallProbe(ctx, dir, shared, probe)
 	if err != nil {
 		return err
 	}
@@ -215,15 +227,25 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 				res.Error = req.Language.text("Nieprawidłowe polecenie.")
 			} else {
 				timeout := 3 * time.Minute
-				if (req.Op == "send" && req.Path != "") || req.Op == "forward" {
+				if (req.Op == "send" && req.Path != "") || req.Op == "forward" ||
+					req.Op == "download" || (req.Op == "video" && !req.Automatic) {
 					timeout = 15 * time.Minute
 					conn.SetWriteDeadline(time.Now().Add(timeout + 10*time.Second))
 				}
-				ctx, cancel := context.WithTimeout(ctx, timeout)
+				var requestCtx context.Context
+				var cancel context.CancelFunc
+				if req.Op == "startCallTest" {
+					// The engine limits setup time. An established call lives while the UI socket is open.
+					conn.SetDeadline(time.Time{})
+					requestCtx, cancel = context.WithCancel(ctx)
+				} else {
+					requestCtx, cancel = context.WithTimeout(ctx, timeout)
+				}
+				ctx := requestCtx
 				defer cancel()
-				if req.cancellableVideo() {
+				if req.cancellableVideo() || req.Op == "startCallTest" {
 					conn.SetReadDeadline(time.Time{})
-					go waitForVideoCancel(conn, cancel)
+					go waitForRequestCancel(conn, cancel)
 				}
 				if req.Op == "send" && req.Path != "" && req.ReportProgress {
 					deadline := time.Now().Add(timeout + 10*time.Second)
@@ -244,7 +266,7 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 						res.Data = map[string]bool{"cancelled": true}
 					}
 					switch req.Op {
-					case "link", "contacts", "history", "send", "photo", "avatar", "download", "edit", "deleteLocal", "deleteAll", "read", "sync":
+					case "link", "contacts", "history", "messageInfo", "send", "photo", "avatar", "download", "edit", "deleteLocal", "deleteAll", "read", "sync":
 						diagnose(ctx, "local request failed op=%s error=%s", req.Op, diagnosticError(err))
 					}
 					res.Error = req.Language.text(err.Error())

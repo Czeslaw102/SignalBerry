@@ -1,6 +1,6 @@
 import bb.cascades 1.4
 
-Page {
+CallPage {
     id: page
     property variant navigator
     property variant person

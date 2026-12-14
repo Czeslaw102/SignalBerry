@@ -246,11 +246,11 @@ func runVideoPreparation(cmd *exec.Cmd, report func(uploadProgress)) error {
 	return cmd.Wait()
 }
 
-func planVideoCompression(size int64, preference string) videoCompressionPlan {
-	if size < 8<<20 || preference == "original" {
+func planVideoCompression(size, uploadLimit int64, preference string) videoCompressionPlan {
+	if preference == "original" || (size < 8<<20 && size <= uploadLimit) {
 		return videoCompressionPlan{}
 	}
-	if size > maxUpload || preference == "compress" {
+	if size > uploadLimit || preference == "compress" {
 		// An oversized original cannot be uploaded if compression stops early.
 		return videoCompressionPlan{timeout: 6 * time.Minute}
 	}
@@ -260,7 +260,7 @@ func planVideoCompression(size int64, preference string) videoCompressionPlan {
 	return videoCompressionPlan{timeout: time.Duration(seconds) * time.Second, automatic: true}
 }
 
-func (a *account) compressVideo(ctx context.Context, source string, size int64, plan videoCompressionPlan) (*os.File, int64) {
+func (a *account) compressVideo(ctx context.Context, source string, size, uploadLimit int64, plan videoCompressionPlan) (*os.File, int64) {
 	if plan.automatic {
 		if !a.videoDecode.TryLock() {
 			diagnose(ctx, "video compression skipped decoder_busy=true")
@@ -280,7 +280,7 @@ func (a *account) compressVideo(ctx context.Context, source string, size int64, 
 		}
 	}
 	diagnose(ctx, "video compression begin original_bytes=%d automatic=%t timeout_ms=%d quality=%s", size, plan.automatic, plan.timeout.Milliseconds(), plan.quality)
-	limit := min(maxUpload, size-size/10)
+	limit := min(uploadLimit, size-size/10)
 	mode := "--compress-openmax"
 	file, compressed, _ := a.prepareMP4(ctx, source, mode, limit, plan)
 	if file == nil && ctx.Err() == nil {
@@ -315,7 +315,7 @@ func useMP4Name(meta *signalpb.AttachmentPointer) {
 	meta.FileName = proto.String(stem + ".mp4")
 }
 
-func (a *account) uploadMedia(ctx context.Context, connection attachmentConnection, file *os.File, size int64, meta *signalpb.AttachmentPointer, progress func(uploadProgress)) (*signalpb.AttachmentPointer, error) {
+func (a *account) uploadMedia(ctx context.Context, connection attachmentConnection, file *os.File, size, uploadLimit int64, meta *signalpb.AttachmentPointer, progress func(uploadProgress)) (*signalpb.AttachmentPointer, error) {
 	fastStart := false
 	video := videoExtension(meta, meta.GetFileName()) != ""
 	posterSource := ""
@@ -336,7 +336,7 @@ func (a *account) uploadMedia(ctx context.Context, connection attachmentConnecti
 		case "video/mp4", "video/x-m4v", "video/quicktime", "video/3gpp", "video/3gpp2":
 			if !fastStart {
 				remuxCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-				ready, readySize, _ := a.prepareMP4(remuxCtx, file.Name(), "--mp4", maxUpload, videoCompressionPlan{})
+				ready, readySize, _ := a.prepareMP4(remuxCtx, file.Name(), "--mp4", uploadLimit, videoCompressionPlan{})
 				cancel()
 				if ready != nil {
 					defer os.Remove(ready.Name())
@@ -352,7 +352,7 @@ func (a *account) uploadMedia(ctx context.Context, connection attachmentConnecti
 			size, meta.GetWidth(), meta.GetHeight(), fastStart, source != file.Name())
 	}
 
-	p, err := uploadAttachment(ctx, connection, a.dir, file, size, fastStart, progress)
+	p, err := uploadAttachment(ctx, connection, a.dir, file, size, uploadLimit, fastStart, progress)
 	if err != nil {
 		return nil, err
 	}

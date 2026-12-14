@@ -23,7 +23,7 @@ import (
 
 const (
 	maxAutomaticVideo = 12 << 20
-	maxReceivedVideo  = 100 << 20
+	maxReceivedVideo  = defaultAttachmentCiphertextLimit
 )
 
 type videoPreview struct {
@@ -128,12 +128,16 @@ func (a *account) video(ctx context.Context, r command, online bool) (videoPrevi
 		if !online {
 			return out, errors.New("Połącz się z Signalem, aby pobrać film.")
 		}
-		timeout := 2 * time.Minute
-		if r.Automatic && p.GetSize() <= maxAutomaticVideo {
-			timeout = 30 * time.Second
+		download := ctx
+		if r.Automatic {
+			timeout := 2 * time.Minute
+			if p.GetSize() <= maxAutomaticVideo {
+				timeout = 30 * time.Second
+			}
+			var cancel context.CancelFunc
+			download, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
 		}
-		download, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
 		if err = a.cacheVideo(download, r, p, path); err != nil {
 			if r.Automatic {
 				out.Poster = a.videoBlurPoster(ctx, r, p, poster)

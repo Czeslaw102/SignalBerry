@@ -21,7 +21,7 @@ using namespace bb::system;
 
 namespace {
 bool traceRequest(const QString &op) {
-    return op == "history" || op == "contacts" || op == "send" || op == "forward" ||
+    return op == "history" || op == "messageInfo" || op == "contacts" || op == "send" || op == "forward" ||
         op == "photo" || op == "video" || op == "videoPoster" || op == "avatar" ||
         op == "download" || op == "link" || op == "edit" || op == "deleteLocal" ||
         op == "deleteAll" || op == "read";
@@ -29,7 +29,8 @@ bool traceRequest(const QString &op) {
 }
 
 Bridge::Bridge(const QString &language, QObject *parent)
-    : QObject(parent), m_language(language), workerTried(false), foreground(true), ipcFailureLogged(false), backendPid(0),
+    : QObject(parent), m_language(language), m_youtubeQueryPending(false), m_webQueryPending(false), workerTried(false),
+      foreground(true), ipcFailureLogged(false), backendPid(0),
       activeRequests(0), videoWindowCounter(0), counter(0), lastHeartbeat(0),
       drafts(QDir::homePath() + "/signalberry-drafts.ini") {
     // Qt 4 leaves default-constructed QElapsedTimers uninitialized.
@@ -139,14 +140,42 @@ void Bridge::invoked(const InvokeRequest &request) {
     const QUrl url = request.uri();
     const QString uuid("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     if (url.scheme() == "signalberry" && url.host() == "chat") {
+        const QRegExp groupPath("^/(" + uuid + ")/group:([A-Za-z0-9_-]{43})$");
         const QRegExp path("^/(" + uuid + ")/(PNI:)?(" + uuid + ")$");
-        if (path.exactMatch(url.path()))
-            emit notificationOpened(path.cap(1).toLower(), path.cap(2) + path.cap(3).toLower());
+        if (groupPath.exactMatch(url.path()))
+            emit notificationOpened(groupPath.cap(1).toLower(), "group:" + groupPath.cap(2));
+        else if (path.exactMatch(url.path())) {
+            const QString owner = path.cap(1).toLower();
+            const QString peer = path.cap(2) + path.cap(3).toLower();
+            const QString token = url.queryItemValue("call");
+            if (QRegExp("[0-9]{1,20}").exactMatch(token))
+                emit callNotificationOpened(owner, peer, token);
+            else
+                emit notificationOpened(owner, peer);
+        }
     } else if (url.scheme() == "pim" || url.scheme() == "data" || url.isEmpty()) {
-        const QRegExp item("(?:^|[^A-Za-z0-9_])signalberry_chat_(" + uuid + ")_(pni_)?(" + uuid + ")(?![A-Za-z0-9_-])");
+        const QRegExp item("(?:^|[^A-Za-z0-9_])signalberry_(?:chat|call)_(" + uuid + ")_(pni_)?(" + uuid + ")(?![A-Za-z0-9_-])");
+        const QRegExp callItem("(?:^|[^A-Za-z0-9_])signalberry_call_(" + uuid + ")_(pni_)?(" + uuid + ")[.](missed[.])?([0-9]{1,20})(?![A-Za-z0-9_.-])");
+        const QRegExp groupItem("(?:^|[^A-Za-z0-9_])signalberry_chat_(" + uuid + ")_group_([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])");
         const QString payload = QUrl::fromPercentEncoding(url.toEncoded()).left(4096) +
-            " " + QString::fromUtf8(request.data().left(4096));
-        if (item.indexIn(payload) >= 0) {
+            " " + QUrl::fromPercentEncoding(request.data().left(4096));
+        if (callItem.indexIn(payload) >= 0) {
+            const QString owner = callItem.cap(1).toLower();
+            const QString peer = callItem.cap(2).isEmpty() ? callItem.cap(3).toLower() : "PNI:" + callItem.cap(3).toLower();
+            const QString token = callItem.cap(5);
+            if (callItem.cap(4).isEmpty()) {
+                emit callNotificationOpened(owner, peer, token);
+            } else {
+                QVariantMap call;
+                call.insert("owner", owner);
+                call.insert("peer", peer);
+                call.insert("token", token);
+                this->request("missedCallOpened", call);
+                emit notificationOpened(owner, peer);
+            }
+        } else if (groupItem.indexIn(payload) >= 0) {
+            emit notificationOpened(groupItem.cap(1).toLower(), "group:" + groupItem.cap(2));
+        } else if (item.indexIn(payload) >= 0) {
             const QString peer = item.cap(2).isEmpty() ? item.cap(3).toLower() : "PNI:" + item.cap(3).toLower();
             emit notificationOpened(item.cap(1).toLower(), peer);
         }
@@ -191,7 +220,8 @@ bool Bridge::hasFile(const QString &path) const {
 QVariant Bridge::preview(const QString &path, int limit, bool square) const {
     const QString file = QFileInfo(path).canonicalFilePath();
     const QString base = QDir(QDir::homePath() + "/signalberry").canonicalPath();
-    if (base.isEmpty() || (!file.startsWith(base + "/photos/") && !file.startsWith(base + "/avatars/")))
+    if (base.isEmpty() || (!file.startsWith(base + "/photos/") && !file.startsWith(base + "/avatars/") &&
+                           !file.startsWith(base + "/group-avatars/")))
         return QVariant();
 
     QImageReader reader(file);
@@ -257,6 +287,18 @@ bool Bridge::cancelVideo(const QString &id) {
     return false;
 }
 
+void Bridge::cancelCallTest(const QString &id) {
+    const QList<QLocalSocket*> sockets = findChildren<QLocalSocket*>();
+    foreach (QLocalSocket *socket, sockets) {
+        if (socket->property("id").toString() == id && socket->property("op").toString() == "startCallTest" &&
+                !socket->property("done").toBool()) {
+            finish(socket, QVariant(), QString());
+            socket->abort();
+            return;
+        }
+    }
+}
+
 QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 *queuedAt) {
     QLocalSocket *s = new QLocalSocket(this);
     QString id = QString::number(++counter);
@@ -305,8 +347,10 @@ QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 
     QTimer *timeout = new QTimer(s);
     timeout->setSingleShot(true);
     connect(timeout, SIGNAL(timeout()), this, SLOT(timedOut()));
-    const bool uploading = operation == "send" && !args.value("path").toString().isEmpty();
-    timeout->start(uploading || operation == "forward" ? 920000 : operation == "status" ? 5000 : 190000);
+    const bool transferring = (operation == "send" && !args.value("path").toString().isEmpty()) ||
+        operation == "forward" || operation == "download" || (operation == "video" && !args.value("automatic").toBool());
+    if (operation != "startCallTest")
+        timeout->start(transferring ? 920000 : operation == "status" ? 5000 : 190000);
     // Some Qt 4 socket errors arrive inside connectToServer. Queue the connection so the
     // page has the request id before it can receive a reply.
     QMetaObject::invokeMethod(this, "openSocket", Qt::QueuedConnection, Q_ARG(QObject*, s));
@@ -315,7 +359,7 @@ QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 
 
 void Bridge::openSocket(QObject *obj) {
     QLocalSocket *s = qobject_cast<QLocalSocket*>(obj);
-    s->connectToServer(QDir::homePath() + "/signalberry/ipc");
+    if (!s->property("done").toBool()) s->connectToServer(QDir::homePath() + "/signalberry/ipc");
 }
 
 void Bridge::connected() {

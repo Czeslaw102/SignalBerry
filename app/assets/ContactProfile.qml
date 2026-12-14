@@ -1,7 +1,7 @@
 // Profile layout adapted from HyperBerry by Andrea Faggin (GPL-3.0).
 import bb.cascades 1.4
 
-Page {
+CallPage {
     id: profile
     property variant navigator
     property variant person

@@ -30,9 +30,30 @@ function contactMatches(person, query, prefixOnly) {
 }
 
 function conversationPreview(person) {
+    if (person.lastCall) return callLabel(person.lastCall)
     var preview = (person.preview || "").replace(/\s+/g, " ").trim()
     if (!preview) preview = person.lastFiles ? qsTranslate("Presentation", "Załącznik") : qsTranslate("Presentation", "Rozmowa")
     return person.lastOwn && !person.lastDelivery ? qsTranslate("Presentation", "Ty: %1").arg(preview) : preview
+}
+
+function callLabel(call) {
+    switch (call.outcome) {
+    case "missed": return qsTranslate("Presentation", "Nieodebrane połączenie")
+    case "declined": return qsTranslate("Presentation", "Odrzucone połączenie")
+    case "canceled": return qsTranslate("Presentation", "Anulowane połączenie")
+    case "unanswered": return qsTranslate("Presentation", "Połączenie bez odpowiedzi")
+    case "busy": return qsTranslate("Presentation", "Linia zajęta")
+    case "failed": return qsTranslate("Presentation", "Nieudane połączenie")
+    case "answeredElsewhere": return qsTranslate("Presentation", "Odebrano na innym urządzeniu")
+    default: return call.inbound ? qsTranslate("Presentation", "Połączenie przychodzące")
+        : qsTranslate("Presentation", "Połączenie wychodzące")
+    }
+}
+
+function callDuration(seconds) {
+    var minutes = Math.floor(seconds / 60)
+    var remaining = seconds % 60
+    return minutes + ":" + (remaining < 10 ? "0" : "") + remaining
 }
 
 function clock(ms, twelveHour) {
@@ -71,7 +92,7 @@ function newestPageHasUnread(messages) {
 }
 
 function hasOutgoing(messages, sent) {
-    return messages.some(function(message) { return message.own && message.sent === sent })
+    return messages.some(function(message) { return message.id > 0 && message.own && message.sent === sent })
 }
 
 function withOutgoing(messages, outgoing) {
@@ -106,6 +127,15 @@ function timeline(messages, now) {
             header = {key:dateKey + ":" + group, day:dayLabel(shownAt, now)}
             lastDay = date
         }
+        if (message.call) {
+            rows.push({key:"call:" + message.id, call:message.call, timeAt:shownAt})
+            continue
+        }
+        if (message.groupEvents) {
+            for (var eventIndex = message.groupEvents.length - 1; eventIndex >= 0; --eventIndex)
+                rows.push({key:"group:" + message.id + ":" + eventIndex, groupEvent:message.groupEvents[eventIndex], timeAt:shownAt})
+            continue
+        }
         var files = message.files || []
         var pieces = []
         if (message.text) pieces.push({ key:"text:" + messageKey, body:message.text })
@@ -117,6 +147,8 @@ function timeline(messages, now) {
         }
         for (var k = pieces.length - 1; k >= 0; --k) {
             pieces[k].own = message.own
+            pieces[k].author = k === 0 ? message.author || "" : ""
+            pieces[k].poll = !!message.poll
             pieces[k].quote = k === 0 && message.quote ? message.quote : null
             pieces[k].reactions = k === pieces.length - 1 ? message.reactions || [] : []
             pieces[k].myReaction = ""
@@ -140,9 +172,21 @@ function timeline(messages, now) {
 }
 
 function sameTimelineRow(current, incoming) {
+    if (current.groupEvent || incoming.groupEvent) {
+        if (!current.groupEvent || !incoming.groupEvent || current.timeAt !== incoming.timeAt) return false
+        var a = current.groupEvent
+        var b = incoming.groupEvent
+        return a.kind === b.kind && a.actor === b.actor && a.target === b.target &&
+            a.actorName === b.actorName && a.targetName === b.targetName && a.text === b.text
+    }
+    if (current.call || incoming.call) {
+        return current.call && incoming.call && current.timeAt === incoming.timeAt &&
+            current.call.outcome === incoming.call.outcome && current.call.seconds === incoming.call.seconds &&
+            current.call.inbound === incoming.call.inbound
+    }
     var oldQuote = current.quote
     var newQuote = incoming.quote
-    return current.body === incoming.body && current.name === incoming.name &&
+    return current.body === incoming.body && current.name === incoming.name && current.author === incoming.author && current.poll === incoming.poll &&
         current.day === incoming.day && current.timeAt === incoming.timeAt &&
         current.photo === incoming.photo && current.video === incoming.video &&
         current.ratio === incoming.ratio && current.edited === incoming.edited &&
@@ -155,21 +199,24 @@ function sameTimelineRow(current, incoming) {
          oldQuote.own === newQuote.own && oldQuote.text === newQuote.text))
 }
 
-// Adapted from HyperBerry's keyed message model. Remove stale rows, insert
-// new rows in batches, and update existing cards in place.
-function updateTimeline(model, next) {
+// Adapted from HyperBerry's keyed message model. Keep rows attached to their
+// identity when the order changes.
+function updateRows(model, next, keyField, sameRow) {
     var wanted = {}
-    for (var i = 0; i < next.length; ++i) wanted[next[i].key] = true
+    for (var i = 0; i < next.length; ++i) wanted[next[i][keyField]] = true
 
+    var changed = false
     var kept = []
     var previous = {}
     for (var old = model.size() - 1; old >= 0; --old) {
         var row = model.value(old)
-        if (wanted[row.key]) {
-            kept.push(row.key)
-            previous[row.key] = row
+        var key = row[keyField]
+        if (wanted[key]) {
+            kept.push(key)
+            previous[key] = row
         } else {
             model.removeAt(old)
+            changed = true
         }
     }
     kept.reverse()
@@ -177,24 +224,31 @@ function updateTimeline(model, next) {
     var cursor = 0
     for (var index = 0; index < next.length;) {
         var incoming = next[index]
-        if (!previous[incoming.key]) {
+        var incomingKey = incoming[keyField]
+        if (!previous[incomingKey]) {
             var end = index + 1
-            while (end < next.length && !previous[next[end].key]) ++end
+            while (end < next.length && !previous[next[end][keyField]]) ++end
             var added = next.slice(index, end)
             if (index === model.size()) model.append(added)
             else model.insert(index, added)
+            changed = true
             index = end
             continue
         }
-        if (kept[cursor] !== incoming.key) {
-            var from = kept.indexOf(incoming.key, cursor + 1)
+        if (kept[cursor] !== incomingKey) {
+            var from = kept.indexOf(incomingKey, cursor + 1)
             model.move(index + from - cursor, index)
             kept.splice(cursor, 0, kept.splice(from, 1)[0])
+            changed = true
         }
-        if (!sameTimelineRow(previous[incoming.key], incoming)) model.replace(index, incoming)
+        if (!sameRow(previous[incomingKey], incoming)) {
+            model.replace(index, incoming)
+            changed = true
+        }
         ++cursor
         ++index
     }
+    return changed
 }
 
 function excerpt(text) {

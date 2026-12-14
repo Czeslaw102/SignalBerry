@@ -27,7 +27,7 @@ func TestVideoCancelRequestAndDisconnect(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		server, client := net.Pipe()
-		go waitForVideoCancel(server, cancel)
+		go waitForRequestCancel(server, cancel)
 		if _, err := client.Write([]byte("\n")); err != nil || ctx.Err() != nil {
 			t.Fatalf("request separator cancelled video: %v, %v", err, ctx.Err())
 		}
@@ -189,11 +189,12 @@ func TestVideoCompressionBudget(t *testing.T) {
 		{8 << 20, "", 13 * time.Second, true},
 		{32_000_000, "auto", 53 * time.Second, true},
 		{65_134_910, "", 108 * time.Second, true},
-		{maxUpload, "original", 0, false},
-		{maxUpload + 1, "auto", 6 * time.Minute, false},
+		{defaultUploadLimit, "original", 0, false},
+		{defaultUploadLimit, "auto", 110 * time.Second, true},
+		{defaultUploadLimit + 1, "auto", 6 * time.Minute, false},
 		{65_134_910, "compress", 6 * time.Minute, false},
 	} {
-		got := planVideoCompression(tc.size, tc.preference)
+		got := planVideoCompression(tc.size, defaultUploadLimit, tc.preference)
 		if got.timeout != tc.timeout || got.automatic != tc.automatic {
 			t.Errorf("size=%d preference=%q got %+v", tc.size, tc.preference, got)
 		}
@@ -269,9 +270,9 @@ esac
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("EXPECTED_VIDEO_QUALITY", tc.want)
-			plan := planVideoCompression(8<<20, "auto")
+			plan := planVideoCompression(8<<20, defaultUploadLimit, "auto")
 			plan.quality = tc.requested
-			file, size := a.compressVideo(ctx, source, 8<<20, plan)
+			file, size := a.compressVideo(ctx, source, 8<<20, defaultUploadLimit, plan)
 			if file == nil {
 				t.Fatal("fallback returned no compressed video")
 			}

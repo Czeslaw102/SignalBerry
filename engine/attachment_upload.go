@@ -25,8 +25,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Leave room below a 100 MB request limit for Signal's size padding and authentication data.
-const maxUpload = 90 << 20
+const defaultAttachmentCiphertextLimit = 200 << 20
+
+var defaultUploadLimit = maxAttachmentPlaintext(defaultAttachmentCiphertextLimit)
 
 type attachmentUploadForm struct {
 	CDN      uint32            `json:"cdn"`
@@ -42,11 +43,24 @@ func (attachmentZeros) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func attachmentSizes(size int64) (padded, encrypted int64) {
+	// Signal brackets attachment sizes exponentially before applying PKCS#7.
+	padded = max(size, 541)
+	if size > 541 {
+		padded = max(size, int64(math.Floor(math.Pow(1.05, math.Ceil(math.Log(float64(size))/math.Log(1.05))))))
+	}
+	return padded, aes.BlockSize + (padded/aes.BlockSize+1)*aes.BlockSize + sha256.Size
+}
+
+func attachmentSizeError(limit int64) error {
+	return fmt.Errorf("Plik przekracza limit Signala (%d B).", limit)
+}
+
 // Encode the same IV, AES-CBC ciphertext and HMAC as mautrix-signal's UploadAttachment.
 // Only the ciphertext is staged on disk, and the plaintext is read in bounded chunks.
-func encryptAttachment(ctx context.Context, dst io.Writer, src io.Reader, size int64, streaming bool) (*signalpb.AttachmentPointer, int64, error) {
-	if size < 0 || size > maxUpload {
-		return nil, 0, errors.New("Plik przekracza limit 90 MiB.")
+func encryptAttachment(ctx context.Context, dst io.Writer, src io.Reader, size, uploadLimit int64, streaming bool) (*signalpb.AttachmentPointer, int64, error) {
+	if size < 0 || size > uploadLimit {
+		return nil, 0, attachmentSizeError(uploadLimit)
 	}
 	keys := make([]byte, 64)
 	iv := make([]byte, aes.BlockSize)
@@ -60,13 +74,8 @@ func encryptAttachment(ctx context.Context, dst io.Writer, src io.Reader, size i
 	if err != nil {
 		return nil, 0, err
 	}
-	// Signal brackets attachment sizes exponentially before applying PKCS#7.
-	padded := max(size, 541)
-	if size > 541 {
-		padded = max(size, int64(math.Floor(math.Pow(1.05, math.Ceil(math.Log(float64(size))/math.Log(1.05))))))
-	}
+	padded, length := attachmentSizes(size)
 	tail := aes.BlockSize - padded%aes.BlockSize
-	length := int64(len(iv)+sha256.Size) + padded + tail
 	stream := cipher.NewCBCEncrypter(block, iv)
 	mac := hmac.New(sha256.New, keys[32:])
 	digest := sha256.New()
@@ -154,7 +163,7 @@ func snapshotAttachmentConnection(cli *signalmeow.Client) attachmentConnection {
 	return attachmentConnection{socket: cli.AuthedWS, username: username, password: password}
 }
 
-func uploadAttachment(ctx context.Context, connection attachmentConnection, directory string, src *os.File, size int64, streaming bool, progress func(uploadProgress)) (*signalpb.AttachmentPointer, error) {
+func uploadAttachment(ctx context.Context, connection attachmentConnection, directory string, src *os.File, size, uploadLimit int64, streaming bool, progress func(uploadProgress)) (*signalpb.AttachmentPointer, error) {
 	staged, err := os.CreateTemp(directory, "upload-")
 	if err != nil {
 		return nil, errors.New("Nie można przygotować pliku do wysłania.")
@@ -163,7 +172,7 @@ func uploadAttachment(ctx context.Context, connection attachmentConnection, dire
 	if os.Remove(staged.Name()) != nil {
 		defer os.Remove(staged.Name())
 	}
-	pointer, length, err := encryptAttachment(ctx, staged, src, size, streaming)
+	pointer, length, err := encryptAttachment(ctx, staged, src, size, uploadLimit, streaming)
 	if err != nil {
 		return nil, fmt.Errorf("Nie udało się zaszyfrować pliku: %w", err)
 	}

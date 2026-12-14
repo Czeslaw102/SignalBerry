@@ -2,4 +2,6 @@
 
 package main
 
-func startNavigator(stop func(), invocations chan<- hubInvocation) {}
+import "context"
+
+func startNavigator(ctx context.Context, stop func(), invocations chan<- hubInvocation) {}

@@ -10,23 +10,27 @@
 #define HUB_TARGET "org.signalberry.client.service"
 
 /* The UDS account and item setup follows HyperBerry's engine/hub_qnx.go. */
-static int mark_read_action(uds_context_t hub) {
+static void register_action(uds_context_t hub, const char *name, const char *title,
+                            const char *icon, unsigned int mask) {
     uds_item_action_data_t *action = uds_item_action_data_create();
-    if (!action)
-        return -1;
-    uds_item_action_data_set_action(action, "org.signalberry.client.MARKREAD");
+    if (!action) {
+        printf("action mask=%u allocation failed\n", mask);
+        return;
+    }
+    uds_item_action_data_set_action(action, name);
     uds_item_action_data_set_target(action, HUB_TARGET);
     uds_item_action_data_set_type(action, "service");
-    uds_item_action_data_set_title(action, "Oznacz jako przeczytane");
-    uds_item_action_data_set_image_source(action, "markread_action.png");
+    uds_item_action_data_set_title(action, title);
+    uds_item_action_data_set_image_source(action, icon);
     uds_item_action_data_set_mime_type(action, HUB_MIME);
     uds_item_action_data_set_placement(action, UDS_PLACEMENT_DEFAULT);
-    uds_item_action_data_set_context_mask(action, 1);
-    int rc = uds_register_item_context_action(hub, HUB_ACCOUNT_ID, action);
+    uds_item_action_data_set_context_mask(action, mask);
+    int rc = uds_update_item_context_action(hub, HUB_ACCOUNT_ID, action);
     if (rc != 0)
-        rc = uds_update_item_context_action(hub, HUB_ACCOUNT_ID, action);
+        rc = uds_register_item_context_action(hub, HUB_ACCOUNT_ID, action);
+    if (rc != 0)
+        printf("action mask=%u error=%d\n", mask, rc);
     uds_item_action_data_destroy(action);
-    return rc;
 }
 
 static int ensure_account(uds_context_t hub, bool fresh) {
@@ -88,7 +92,7 @@ static int write_item(uds_context_t hub, bool add, char **args) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6)
+    if (argc != 8)
         return EXIT_FAILURE;
     bool registration = strcmp(argv[1], "register") == 0;
     bool removal = strcmp(argv[1], "remove") == 0;
@@ -105,10 +109,11 @@ int main(int argc, char **argv) {
             stage = "account";
             rc = ensure_account(hub, fresh);
         }
+        if (rc == 0 && (registration || (fresh && !removal))) {
+            register_action(hub, "org.signalberry.client.MARKREAD", argv[6], "markread_action.png", 1);
+            register_action(hub, "org.signalberry.client.MARKUNREAD", argv[7], "markunread_action.png", 2);
+        }
         if (rc == 0 && registration) {
-            int action_rc = mark_read_action(hub);
-            if (action_rc != 0)
-                printf("action %d\n", action_rc);
             char source[128];
             const char *prefix = "signalberry_chat_";
             size_t prefix_len = strlen(prefix);
@@ -124,8 +129,6 @@ int main(int argc, char **argv) {
             if (rc == UDS_ERROR_INVALID_ITEM || rc == ENOENT || (fresh && rc == UDS_ERROR_FAILED))
                 rc = 0;
         }
-        if (rc == 0 && !registration && !removal && fresh)
-            mark_read_action(hub);
         if (rc == 0 && !registration && !removal) {
             stage = "item";
             rc = write_item(hub, fresh || strcmp(argv[1], "add") == 0, argv);

@@ -27,6 +27,7 @@ const receiptSchema = `
 CREATE TABLE IF NOT EXISTS outgoing_receipt (
  owner TEXT NOT NULL, recipient TEXT NOT NULL, sent INTEGER NOT NULL, stage INTEGER NOT NULL,
  PRIMARY KEY(owner,recipient,sent));
+CREATE INDEX IF NOT EXISTS outgoing_receipt_sent ON outgoing_receipt(owner,sent);
 CREATE TABLE IF NOT EXISTS incoming_read (
  owner TEXT NOT NULL, sender TEXT NOT NULL, sent INTEGER NOT NULL, acknowledged INTEGER NOT NULL,
  PRIMARY KEY(owner,sender,sent));
@@ -34,6 +35,7 @@ CREATE INDEX IF NOT EXISTS pending_reads ON incoming_read(owner,acknowledged);
 CREATE TABLE IF NOT EXISTS outgoing_receipt_time (
  owner TEXT NOT NULL, recipient TEXT NOT NULL, sent INTEGER NOT NULL, stage INTEGER NOT NULL, at INTEGER NOT NULL,
  PRIMARY KEY(owner,recipient,sent,stage));
+CREATE INDEX IF NOT EXISTS outgoing_receipt_time_sent ON outgoing_receipt_time(owner,sent);
 `
 
 func validReceiptTime(sent uint64) bool {
@@ -62,6 +64,11 @@ func (a *account) recordReceipt(owner string, receipt *events.Receipt) (bool, er
 	defer tx.Rollback()
 	var changed bool
 	at := time.Now().UnixMilli()
+	if timed, ok := any(receipt).(interface{ ReceiptServerTimestamp() uint64 }); ok {
+		if server := timed.ReceiptServerTimestamp(); validReceiptTime(server) {
+			at = int64(server)
+		}
+	}
 	for _, sent := range receipt.Content.GetTimestamp() {
 		if !validReceiptTime(sent) {
 			continue
@@ -107,7 +114,7 @@ func (a *account) markVisibleRead(ctx context.Context, r command) (bool, error) 
 	}
 	defer tx.Rollback()
 	if r.Through > 0 {
-		changed, err := markConversationRead(ctx, tx, r.Owner, r.Peer, r.Through)
+		changed, err := markConversationRead(ctx, tx, r.Owner, r.Peer, r.Through, 0)
 		if err != nil {
 			return false, err
 		}
@@ -140,13 +147,18 @@ func (a *account) markVisibleRead(ctx context.Context, r command) (bool, error) 
 	return changed, tx.Commit()
 }
 
-func markConversationRead(ctx context.Context, tx *sql.Tx, owner, peer string, through int64) (bool, error) {
+func markConversationRead(ctx context.Context, tx *sql.Tx, owner, peer string, through, cutoff int64) (bool, error) {
 	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO incoming_read(owner,sender,sent,acknowledged)
 		SELECT m.owner,m.sender,coalesce((SELECT max(e.sent) FROM message_edit e WHERE e.message=m.id),m.sent),0
 		FROM live_message m WHERE m.owner=?1 AND m.peer=?2 AND m.sender<>m.owner AND m.sent>0
-		AND (?3=0 OR (m.received,m.id)<=(SELECT received,id FROM message
-		 WHERE owner=?1 AND peer=?2 AND id=?3))`, owner, peer, through)
+		AND (?3=0 OR (m.timeline_at,m.id)<=(SELECT timeline_at,id FROM message
+		 WHERE owner=?1 AND peer=?2 AND id=?3))
+		AND (?4=0 OR m.timeline_at<=?4)`, owner, peer, through, cutoff)
 	if err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM hub_manual_unread WHERE owner=?1 AND peer=?2
+		AND (?3=0 OR EXISTS(SELECT 1 FROM message WHERE owner=?1 AND peer=?2 AND id=?3))`, owner, peer, through); err != nil {
 		return false, err
 	}
 	if err = enqueueHubRead(tx, owner, peer); err != nil {

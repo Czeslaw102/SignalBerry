@@ -2,7 +2,7 @@
 <qnx xmlns="http://www.qnx.com/schemas/application/1.0">
     <id>org.signalberry.client</id>
     <name>SignalBerry</name>
-    <versionNumber>0.4.63</versionNumber>
+    <versionNumber>0.4.96</versionNumber>
     <buildId>1</buildId>
     <description>Klient Signal dla BlackBerry 10.</description>
     <author>SignalBerry</author>
@@ -14,6 +14,7 @@
         <asset entryPointId="SignalBerryService" path="../build/signalberryd" type="Qnx/Elf">signalberryd</asset>
         <asset path="../build/video-thumbnailer" type="Qnx/Elf">video-thumbnailer</asset>
         <asset path="../build/ui/signalberry-hub" type="Qnx/Elf">signalberry-hub</asset>
+        <asset path="../build/ui/signalberry-call-preview" type="Qnx/Elf">signalberry-call-preview</asset>
         <asset path="../build/ui/video-openmax" type="Qnx/Elf">video-openmax</asset>
     </configuration>
     <entryPoint id="SignalBerry"><name>SignalBerry</name><entryPointType>Qnx/Cascades</entryPointType></entryPoint>
@@ -34,7 +35,7 @@
         <invoke-target-type>application.headless</invoke-target-type><entry-point-id>SignalBerryService</entry-point-id>
         <filter><action>bb.action.system.TIMER_FIRED</action><mime-type>*</mime-type><property var="uris" value="data://local"/></filter>
         <filter><action>org.signalberry.client.START</action><mime-type>*</mime-type><property var="uris" value="data://local"/></filter>
-        <filter><action>org.signalberry.client.MARKREAD</action><action>bb.action.DELETE</action><mime-type>application/vnd.signalberry.chat</mime-type><property var="uris" value="data://,pim:"/></filter>
+        <filter><action>org.signalberry.client.MARKREAD</action><action>org.signalberry.client.MARKUNREAD</action><action>bb.action.MARKREAD</action><action>bb.action.MARKUNREAD</action><action>bb.action.DELETE</action><mime-type>application/vnd.signalberry.chat</mime-type><property var="uris" value="data://,pim:"/></filter>
         <filter><action>bb.action.MARKPRIORREAD</action><mime-type>*</mime-type><property var="uris" value="data://,pim:"/></filter>
     </invoke-target>
     <asset path="assets">assets</asset>
@@ -42,9 +43,11 @@
     <asset path="assets/images/icon-90.png">icon-90.png</asset>
     <asset path="assets/images/icon-144.png">icon-144.png</asset>
     <asset path="assets/images/icon-90.png" public="true">hub_account.png</asset>
+    <asset path="resources/call-preview-silence.wav" public="true">call-preview-silence.wav</asset>
     <asset path="assets/images/hub_unread.png" public="true">hub_unread.png</asset>
     <asset path="assets/images/hub_read.png" public="true">hub_read.png</asset>
     <asset path="assets/images/markread_action.png" public="true">markread_action.png</asset>
+    <asset path="assets/images/markunread_action.png" public="true">markunread_action.png</asset>
     <icon><image>icon-90.png</image><image>icon-144.png</image></icon>
     <permission system="true">run_native</permission><permission>access_internet</permission>
     <permission>run_when_backgrounded</permission><permission>access_shared</permission>

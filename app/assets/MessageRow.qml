@@ -46,7 +46,7 @@ Container {
             ActionItem {
                 title: qsTr("Informacje")
                 imageSource: "asset:///images/help_action.png"
-                enabled: !!row.chat && !!row.entry.message
+                enabled: !!row.chat && row.entry.message > 0
                 onTriggered: row.chat.showMessageInfo(row.entry)
             }
             ActionItem {
@@ -94,7 +94,7 @@ Container {
                 title: qsTr("Edytuj")
                 shortcuts: Shortcut { key: "e"; enabled: row.menuShortcuts && editAction.enabled }
                 imageSource: "file:///usr/share/icons/ic_edit.png"
-                enabled: !!row.chat && !!row.entry.original && row.chat.canAmend(row.entry, true)
+                enabled: !!row.chat && !row.entry.poll && !!row.entry.original && row.chat.canAmend(row.entry, true)
                 onTriggered: row.chat.editMessage(row.entry)
             }
             ActionItem {
@@ -159,6 +159,17 @@ Container {
         }
 
         Container {
+            Label {
+                visible: !!row.entry.author
+                text: row.entry.author || ""
+                textFormat: TextFormat.Plain
+                maxWidth: row.bubbleWidth
+                leftMargin: ui.du(1)
+                bottomMargin: ui.du(0.25)
+                textStyle.fontSize: FontSize.PercentageValue
+                textStyle.fontSizeValue: 0.78 * row.textScale
+                textStyle.color: Color.create(row.colors ? row.colors.link : "#94C4FF")
+            }
             Container {
                 horizontalAlignment: HorizontalAlignment.Fill
                 layout: DockLayout {}
@@ -181,6 +192,13 @@ Container {
                     // Constrain the column, then let the native label size the card within it.
                     Container {
                         maxWidth: Math.max(1, row.bubbleWidth - 2 * row.cardInset)
+                        Label {
+                            visible: !!row.entry.poll
+                            text: qsTr("Ankieta · dotknij, aby otworzyć")
+                            textStyle.color: Color.create(row.colors ? row.colors.link : "#94C4FF")
+                            textStyle.fontSize: FontSize.PercentageValue
+                            textStyle.fontSizeValue: 0.8 * row.textScale
+                        }
                         Container {
                             visible: !!row.entry.quote
                             horizontalAlignment: HorizontalAlignment.Fill
@@ -327,6 +345,24 @@ Container {
                                 textStyle.fontSize: FontSize.PercentageValue
                                 textStyle.fontSizeValue: Math.round(1.05 * row.textScale)
                                 textFormat: TextFormat.Plain
+                                content.flags: TextContentFlag.ActiveText
+                                activeTextHandler: ActiveTextHandler {
+                                    onTriggered: {
+                                        if (!row.chat || !row.chat.visibleChat || row.chat.panelKind || !row.appBridge) {
+                                            event.abort()
+                                            return
+                                        }
+                                        var href = event.href.toString()
+                                        if (/^https:\/\/signal\.group\/?#/i.test(href) && row.chat.navigator.online) {
+                                            row.chat.navigator.openGroupJoin(href)
+                                            event.abort()
+                                            return
+                                        }
+                                        var youtubeTarget = row.appearance ? row.appearance.youtubeLinkTarget : ""
+                                        var webTarget = row.appearance ? row.appearance.webLinkTarget : ""
+                                        if (row.appBridge.openWebLink(event.href, event.text, youtubeTarget, webTarget)) event.abort()
+                                    }
+                                }
                                 multiline: true
                                 topMargin: 0
                                 bottomMargin: 0
