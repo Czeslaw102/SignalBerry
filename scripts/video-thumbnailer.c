@@ -173,6 +173,8 @@ finish:
     return status;
 }
 
+int convert_voice(AVFormatContext *input, const char *path, int playback);
+
 int main(int argc, char **argv)
 {
     const int probe = argc == 3 && !strcmp(argv[1], "--probe");
@@ -181,9 +183,11 @@ int main(int argc, char **argv)
     const int h264 = has_output && !strcmp(argv[1], "--compress");
     const int fallback = has_output && !strcmp(argv[1], "--compress-mpeg4");
     const int compress = h264 || fallback;
-    if (argc != 2 && !probe && !remux && !compress)
+    const int voice_playback = argc == 4 && has_output && !strcmp(argv[1], "--voice-wav");
+    const int voice = voice_playback || (argc == 4 && has_output && !strcmp(argv[1], "--voice-aac"));
+    if (argc != 2 && !probe && !remux && !compress && !voice)
         return 1;
-    const char *path = argv[(probe || remux || compress) ? 2 : 1];
+    const char *path = argv[(probe || remux || compress || voice) ? 2 : 1];
     if (path[0] != '/')
         return 1;
     int budget_ms = 0;
@@ -243,6 +247,10 @@ int main(int argc, char **argv)
     error = avformat_find_stream_info(input, NULL);
     if (error < 0) {
         video_trace_error("find-stream-info", error);
+        goto finish;
+    }
+    if (voice) {
+        status = convert_voice(input, argv[3], voice_playback);
         goto finish;
     }
     const int stream = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1,

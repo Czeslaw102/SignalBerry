@@ -22,26 +22,67 @@
  		})
  	case *signalpb.Content_TypingMessage:
  		var groupID types.GroupIdentifier
-@@ -772,6 +774,16 @@
+@@ -713,6 +715,36 @@
+ 	return string(groupID)
+ }
+ 
++// A direct sent transcript can identify its peer in delivery records or by
++// a phone number already known to this linked device.
++func (cli *Client) resolveSentDestination(ctx context.Context, sent *signalpb.SyncMessage_Sent) (libsignalgo.ServiceID, error) {
++	var target libsignalgo.ServiceID
++	for _, status := range sent.GetUnidentifiedStatus() {
++		id, err := ParseStringOrBinaryServiceID(status.GetDestinationServiceId(), status.GetDestinationServiceIdBinary())
++		if err != nil || id.IsEmpty() {
++			continue
++		}
++		if !target.IsEmpty() && target != id {
++			return libsignalgo.EmptyServiceID, nil
++		}
++		target = id
++	}
++	if !target.IsEmpty() || sent.GetDestinationE164() == "" {
++		return target, nil
++	}
++	recipient, err := cli.Store.RecipientStore.LoadRecipientByE164(ctx, sent.GetDestinationE164())
++	if err != nil || recipient == nil {
++		return libsignalgo.EmptyServiceID, err
++	}
++	if recipient.ACI != uuid.Nil {
++		return libsignalgo.NewACIServiceID(recipient.ACI), nil
++	}
++	if recipient.PNI != uuid.Nil {
++		return libsignalgo.NewPNIServiceID(recipient.PNI), nil
++	}
++	return libsignalgo.EmptyServiceID, nil
++}
++
+ func (cli *Client) handleSyncMessage(ctx context.Context, msg *signalpb.SyncMessage, envelope *signalpb.Envelope) (handlerSuccess bool) {
+ 	// TODO: handle more sync messages
+ 	handlerSuccess = true
+@@ -772,6 +804,15 @@
  			if err != nil && !errors.Is(err, ErrEmptyUUIDInput) {
  				log.Err(err).Msg("Sync message destination parse error")
  			}
-+			// A direct sent transcript may carry the destination only in its
-+			// successful delivery record. Never guess across multiple recipients.
 +			statuses := syncSent.GetUnidentifiedStatus()
-+			if syncDestinationServiceID.IsEmpty() && len(statuses) == 1 &&
-+				syncSent.GetMessage().GetGroupV2() == nil && syncSent.GetEditMessage().GetDataMessage().GetGroupV2() == nil {
-+				fallback, parseErr := ParseStringOrBinaryServiceID(statuses[0].GetDestinationServiceId(), statuses[0].GetDestinationServiceIdBinary())
-+				if parseErr == nil {
-+					syncDestinationServiceID = fallback
++			isGroup := syncSent.GetMessage().GetGroupV2() != nil || syncSent.GetEditMessage().GetDataMessage().GetGroupV2() != nil
++			if syncDestinationServiceID.IsEmpty() && !isGroup {
++				syncDestinationServiceID, err = cli.resolveSentDestination(ctx, syncSent)
++				if err != nil {
++					log.Err(err).Msg("Failed to resolve linked-device sent destination")
++					return false
 +				}
 +			}
  			if syncSent.GetDestinationE164() != "" && !syncDestinationServiceID.IsEmpty() {
  				aci, pni := syncDestinationServiceID.ToACIAndPNI()
  				_, err = cli.Store.RecipientStore.UpdateRecipientE164(ctx, aci, pni, syncSent.GetDestinationE164())
-@@ -803,10 +815,23 @@
- 			if syncDestinationServiceID.IsEmpty() && syncSent.GetMessage().GetGroupV2() == nil && syncSent.GetEditMessage().GetDataMessage().GetGroupV2() == nil {
- 				log.Warn().Msg("sync message sent destination is nil")
+@@ -800,13 +841,26 @@
+ 				}
+ 			}
+ 
+-			if syncDestinationServiceID.IsEmpty() && syncSent.GetMessage().GetGroupV2() == nil && syncSent.GetEditMessage().GetDataMessage().GetGroupV2() == nil {
+-				log.Warn().Msg("sync message sent destination is nil")
++			if syncDestinationServiceID.IsEmpty() && !isGroup {
++				log.Warn().Int("delivery_records", len(statuses)).Bool("has_phone", syncSent.GetDestinationE164() != "").Msg("Linked-device sent destination is missing")
  			} else if syncSent.Message != nil {
 -				// TODO handle expiration start ts, and maybe the sync message ts?
 -				cli.incomingDataMessage(ctx, syncSent.Message, cli.Store.ACI, syncDestinationServiceID, envelope.GetServerTimestamp(), false, nil)
@@ -66,7 +107,7 @@
  			}
  		}
  	case *signalpb.SyncMessage_Contacts_:
-@@ -1097,6 +1122,7 @@
+@@ -1097,6 +1151,7 @@
  	serverTimestamp uint64,
  	isBlocked bool,
  	envelope *signalpb.Envelope,
@@ -74,7 +115,7 @@
  ) (handlerSuccess, sendDeliveryReceipt bool) {
  	// If there's a profile key, save it
  	if len(dataMessage.ProfileKey) == libsignalgo.ProfileKeyLength {
-@@ -1160,8 +1186,9 @@
+@@ -1160,8 +1215,9 @@
  		}), true
  	} else {
  		return cli.handleEvent(&events.ChatEvent{

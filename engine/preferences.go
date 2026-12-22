@@ -53,8 +53,9 @@ func (a *account) loadPreferences(ctx context.Context) error {
 		return err
 	}
 	p := &a.prefs
-	return a.db.QueryRowContext(ctx, "SELECT preview, alerts, auto_photo, photo_on_mobile, cache_mib FROM app_preferences WHERE id=1").
+	err = a.db.QueryRowContext(ctx, "SELECT preview, alerts, auto_photo, photo_on_mobile, cache_mib FROM app_preferences WHERE id=1").
 		Scan(&p.Preview, &p.Alerts, &p.AutoPhoto, &p.PhotoOnMobile, &p.CacheMiB)
+	return err
 }
 
 func (a *account) preferences() preferences {
@@ -84,6 +85,7 @@ func (a *account) setPreference(ctx context.Context, key string, value int) (pre
 			next.AutoPhoto = value == 1
 		case "photoOnMobile":
 			next.PhotoOnMobile = value == 1
+
 		}
 	case "cacheMiB":
 		switch value {
@@ -95,7 +97,8 @@ func (a *account) setPreference(ctx context.Context, key string, value int) (pre
 	default:
 		return next, errors.New("Nieznane ustawienie.")
 	}
-	if _, err := a.db.ExecContext(ctx, "UPDATE app_preferences SET preview=?, alerts=?, auto_photo=?, photo_on_mobile=?, cache_mib=? WHERE id=1",
+	if _, err := a.db.ExecContext(ctx, `UPDATE app_preferences SET preview=?, alerts=?, auto_photo=?, photo_on_mobile=?,
+		cache_mib=? WHERE id=1`,
 		next.Preview, next.Alerts, next.AutoPhoto, next.PhotoOnMobile, next.CacheMiB); err != nil {
 		return a.prefs, err
 	}

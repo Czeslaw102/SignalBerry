@@ -307,3 +307,22 @@ func TestCallTestConnectsThroughTURN(t *testing.T) {
 		t.Fatalf("test call state = %q, %v", state, err)
 	}
 }
+
+func gatherCallTestCandidates(ctx context.Context, agent *ice.Agent) ([]ice.Candidate, error) {
+	updates, err := callCandidates(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []ice.Candidate
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case c := <-updates:
+			if c == nil {
+				return candidates, nil
+			}
+			candidates = append(candidates, c)
+		}
+	}
+}

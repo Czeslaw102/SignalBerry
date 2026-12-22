@@ -19,11 +19,18 @@ import (
 )
 
 type command struct {
+	Incremental      bool
+	Epoch            string
+	Cursor           int64
+	affectedIDs      *[]int64
 	Op               string
 	Owner            string
 	Peer             string
 	Text             string
 	Path             string
+	ExportName       string
+	Password         string
+	Full             bool
 	Before           int64
 	Floor            int64
 	Around           int64
@@ -32,6 +39,9 @@ type command struct {
 	QueuedAt         int64
 	Token            string
 	Visible          bool
+	HubCard          bool
+	Cover            bool
+	CallsVisible     bool
 	Read             []uint64
 	Attachment       int64
 	Key              string
@@ -45,6 +55,7 @@ type command struct {
 	Votes            []uint32
 	Multiple         bool
 	Poster           string
+	Voice            bool
 	VideoCompression string
 	VideoQuality     string
 	Language         language
@@ -151,6 +162,7 @@ func run(ctx context.Context, dir, shared, mode string, invocations <-chan hubIn
 	if err = syscall.FcntlFlock(lock.Fd(), syscall.F_SETLK, &syscall.Flock_t{Type: syscall.F_WRLCK}); err != nil {
 		return fmt.Errorf("engine lock: %w", err)
 	}
+	removeBackupWork(dir)
 	diagnostics := &serviceDiagnostics{dataDir: dir, shared: shared}
 	defer diagnostics.close()
 	ctx = context.WithValue(ctx, diagnosticsKey{}, diagnostics)
@@ -234,8 +246,10 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 				}
 				var requestCtx context.Context
 				var cancel context.CancelFunc
-				if req.Op == "startCallTest" {
-					// The engine limits setup time. An established call lives while the UI socket is open.
+				backup := backupOperation(req.Op)
+				openRequest := req.Op == "watchTimeline" || req.Op == "startCallTest" || req.Op == "voice" || (req.Op == "send" && req.Voice) || backup
+				if openRequest {
+					// Calls and voice conversions can run while the UI socket is open.
 					conn.SetDeadline(time.Time{})
 					requestCtx, cancel = context.WithCancel(ctx)
 				} else {
@@ -243,27 +257,48 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 				}
 				ctx := requestCtx
 				defer cancel()
-				if req.cancellableVideo() || req.Op == "startCallTest" {
+				readRequest := req.Op == "status" || req.Op == "openHubChat" || req.Op == "contacts" || req.Op == "history"
+				if req.cancellableVideo() || openRequest || readRequest {
 					conn.SetReadDeadline(time.Time{})
 					go waitForRequestCancel(conn, cancel)
 				}
-				if req.Op == "send" && req.Path != "" && req.ReportProgress {
+				if req.Op == "watchTimeline" {
+					a.watchTimeline(ctx, conn, writer, req)
+					return
+				}
+				if (req.Op == "send" && req.Path != "" && req.ReportProgress && !req.Voice) || backup {
 					deadline := time.Now().Add(timeout + 10*time.Second)
+					if openRequest {
+						deadline = time.Time{}
+					}
+					progressTimeout := time.Second
+					if backup {
+						progressTimeout = 5 * time.Second
+					}
 					req.progress = func(update uploadProgress) {
 						writeMu.Lock()
 						defer writeMu.Unlock()
 						if !finished {
-							conn.SetWriteDeadline(time.Now().Add(time.Second))
-							finished = writer.Encode(reply{Progress: &update}) != nil
+							conn.SetWriteDeadline(time.Now().Add(progressTimeout))
+							err := writer.Encode(reply{Progress: &update})
+							finished = err != nil
 							conn.SetWriteDeadline(deadline)
+							if err != nil && backup {
+								diagnose(ctx, "backup progress disconnected stage=%s error=%s", update.Stage, diagnosticError(err))
+								cancel()
+							}
 						}
 					}
 				}
 				data, err := a.handle(ctx, req)
 				if err != nil {
+					a.diagnoseDatabaseMemory(ctx, req.Op, err)
 					if req.cancellableVideo() && ctx.Err() == context.Canceled {
 						err = errors.New("Anulowano wysyłanie filmu.")
 						res.Data = map[string]bool{"cancelled": true}
+					}
+					if (req.Op == "photo" || req.Op == "video") && errors.Is(err, errAttachmentUnavailable) {
+						res.Data = map[string]bool{"unavailable": true}
 					}
 					switch req.Op {
 					case "link", "contacts", "history", "messageInfo", "send", "photo", "avatar", "download", "edit", "deleteLocal", "deleteAll", "read", "sync":
@@ -277,7 +312,9 @@ func serve(ctx context.Context, ln net.Listener, a *account) error {
 			writeMu.Lock()
 			if !finished {
 				finished = true
-				writer.Encode(res)
+				if err := writer.Encode(res); err != nil && backupOperation(req.Op) {
+					diagnose(ctx, "backup result disconnected error=%s", diagnosticError(err))
+				}
 			}
 			writeMu.Unlock()
 		}()

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -39,7 +40,7 @@ CREATE TABLE IF NOT EXISTS deleted_message (
 CREATE TABLE IF NOT EXISTS message_edit (
  message INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
  sent INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(message,sent));
-` + liveMessageView + receiptSchema + hubSchema + safetySchema + messageDetailSchema + callHistorySchema + groupSchema + groupHistorySchema + pollSchema
+` + liveMessageView + receiptSchema + hubSchema + safetySchema + messageDetailSchema + callHistorySchema + groupSchema + groupHistorySchema + pollSchema + coverSchema + backupContactSchema + sentTranscriptSchema
 
 const liveMessageView = `
 CREATE VIEW IF NOT EXISTS live_message AS SELECT m.id,m.owner,m.peer,m.sender,m.sent,m.received,
@@ -132,7 +133,7 @@ func (a *account) recordChatEventForClient(cli *signalmeow.Client, owner string,
 			return false
 		}
 		if created {
-			a.changed()
+			a.changedChat(peer)
 		}
 		if cli != nil {
 			verifiedChange := false
@@ -186,21 +187,22 @@ func (a *account) recordChatEventForClient(cli *signalmeow.Client, owner string,
 			}
 		}
 		changed, err := a.recordWithServerTime(owner, peer, sender, m, received, event.Info.ServerTimestamp)
-		if sender == owner && len(m.Attachments) != 0 {
-			diagnose(a.ctx, "signal synced attachments count=%d stored=%t error=%s", len(m.Attachments), changed, diagnosticError(err))
+		if sender == owner && (m.GetBody() != "" || len(m.Attachments) != 0) {
+			diagnose(a.ctx, "signal sent sync text=%t attachments=%d stored=%t timestamp_valid=%t expiring=%t view_once=%t error=%s",
+				m.GetBody() != "", len(m.Attachments), changed, validReceiptTime(m.GetTimestamp()), m.GetExpireTimer() > 0, m.GetIsViewOnce(), diagnosticError(err))
 		}
 		if err != nil {
 			diagnose(a.ctx, "signal incoming message store failed error=%s", diagnosticError(err))
 			return false
 		}
 		if changed || m.GetDelete() != nil || m.GetReaction() != nil || m.GetPinMessage() != nil || m.GetUnpinMessage() != nil {
-			a.changed()
+			a.changedStamp(peer, dataStamp(m))
 		}
 	case *signalpb.EditMessage:
 		if err := a.recordEdit(owner, peer, sender, m); err != nil {
 			return false
 		}
-		a.changed()
+		a.changedStamp(peer, m.GetTargetSentTimestamp())
 	}
 	return true
 }
@@ -380,36 +382,55 @@ func contactName(person *types.Recipient, fallback string) string {
 	return cmp.Or(person.Nickname, person.ContactName, person.Profile.Name, person.E164, fallback)
 }
 
-func (a *account) contacts(ctx context.Context, cli *signalmeow.Client, owner string) ([]contact, error) {
-	list, err := cli.Store.RecipientStore.LoadAllContacts(ctx)
+func (a *account) contacts(ctx context.Context, owner string, peers ...string) ([]contact, error) {
+	// The chat list only needs display fields. Stream them instead of building a
+	// second copy of every complete recipient record on memory-limited phones.
+	rows, err := a.contactRows(ctx, `SELECT aci_uuid,pni_uuid,coalesce(e164_number,''),
+		coalesce(nullif(nickname,''),nullif(contact_name,''),nullif(profile_name,''),e164_number,''),
+		coalesce(blocked,0) FROM signalmeow_recipients WHERE account_id=? AND
+		(contact_name<>'' OR profile_name<>'' OR e164_number<>'')`, "(aci_uuid"+selectedPeers+" OR ((aci_uuid IS NULL OR aci_uuid='00000000-0000-0000-0000-000000000000') AND pni_uuid IN (SELECT substr(value,5) FROM json_each(?2) WHERE substr(value,1,4)='PNI:')))", owner, peers)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	byPeer := make(map[string]contact)
 	blocked := make(map[string]bool)
-	for _, p := range list {
-		id := libsignalgo.NewACIServiceID(p.ACI)
-		if p.ACI == uuid.Nil {
-			id = libsignalgo.NewPNIServiceID(p.PNI)
+	for rows.Next() {
+		var aci, pni uuid.NullUUID
+		var c contact
+		var hidden bool
+		if err := rows.Scan(&aci, &pni, &c.Phone, &c.Name, &hidden); err != nil {
+			return nil, err
 		}
-		if id.IsEmpty() {
+		if aci.UUID != uuid.Nil {
+			c.Peer = aci.UUID.String()
+		} else if pni.UUID != uuid.Nil {
+			c.Peer = libsignalgo.NewPNIServiceID(pni.UUID).String()
+		} else {
 			continue
 		}
-		peer := id.String()
-		if p.Blocked {
-			blocked[peer] = true
+		if hidden {
+			blocked[c.Peer] = true
 			continue
 		}
-		byPeer[peer] = contact{Peer: peer, Name: contactName(p, peer), Phone: p.E164, Avatar: cachedAvatar(avatarBase(a.dir, owner, peer))}
+		c.Name = cmp.Or(c.Name, c.Peer)
+		c.Avatar = cachedAvatar(avatarBase(a.dir, owner, c.Peer))
+		byPeer[c.Peer] = c
 	}
-	err = a.addConversationPreviews(ctx, owner, byPeer, blocked)
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	err = a.addConversationPreviews(ctx, owner, byPeer, blocked, peers...)
 	if err != nil {
 		return nil, err
 	}
-	if err = a.addCallPreviews(ctx, owner, byPeer, blocked); err != nil {
+	if err = a.addCallPreviews(ctx, owner, byPeer, blocked, peers...); err != nil {
 		return nil, err
 	}
-	if err = a.addGroups(ctx, owner, byPeer); err != nil {
+	if err = a.addGroups(ctx, owner, byPeer, peers...); err != nil {
+		return nil, err
+	}
+	if err = a.applyBackupContactNames(ctx, owner, byPeer, peers...); err != nil {
 		return nil, err
 	}
 	out := make([]contact, 0, len(byPeer))
@@ -428,20 +449,8 @@ func (a *account) contacts(ctx context.Context, cli *signalmeow.Client, owner st
 	return out, nil
 }
 
-func (a *account) addConversationPreviews(ctx context.Context, owner string, byPeer map[string]contact, blocked map[string]bool) error {
-	rows, err := a.db.QueryContext(ctx, `SELECT latest.peer, m.timeline_at, substr(m.body,1,160), m.sender=m.owner,
-		EXISTS (SELECT 1 FROM attachment WHERE message=m.id),
-		CASE WHEN m.sender<>m.owner THEN 0
-		     WHEN substr(m.peer,1,6)='group:' THEN coalesce(`+groupDeliverySQL+`,1)
-		     ELSE coalesce(o.stage,1) END
-		FROM (SELECT DISTINCT peer FROM live_message WHERE owner=?1) latest
-		JOIN live_message m ON m.id=(SELECT id FROM live_message
-			WHERE owner=?1 AND peer=latest.peer ORDER BY timeline_at DESC,id DESC LIMIT 1)
-		LEFT JOIN signalmeow_recipients p ON m.sender=m.owner AND p.account_id=m.owner
-			AND substr(m.peer,1,4)='PNI:' AND p.pni_uuid=substr(m.peer,5)
-		LEFT JOIN outgoing_receipt o ON m.sender=m.owner AND o.owner=m.owner
-			AND o.recipient=coalesce(p.aci_uuid,m.peer)
-			AND o.sent=coalesce((SELECT max(e.sent) FROM message_edit e WHERE e.message=m.id),m.sent)`, owner)
+func (a *account) addConversationPreviews(ctx context.Context, owner string, byPeer map[string]contact, blocked map[string]bool, peers ...string) error {
+	rows, err := a.contactRows(ctx, `SELECT h.peer,h.at,h.preview,h.own,h.files,h.delivery FROM conversation_head h WHERE h.owner=?`, "h.peer"+selectedPeers, owner, peers)
 	if err != nil {
 		return err
 	}
@@ -464,11 +473,14 @@ func (a *account) addConversationPreviews(ctx context.Context, owner string, byP
 }
 
 type media struct {
-	ID    int64   `json:"id"`
-	Name  string  `json:"name"`
-	Photo string  `json:"photo,omitempty"`
-	Video string  `json:"video,omitempty"`
-	Ratio float64 `json:"ratio,omitempty"`
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	Photo       string      `json:"photo,omitempty"`
+	Video       string      `json:"video,omitempty"`
+	Ratio       float64     `json:"ratio,omitempty"`
+	Voice       string      `json:"voice,omitempty"`
+	Audio       *voiceMedia `json:"audio,omitempty"`
+	Unavailable bool        `json:"unavailable,omitempty"`
 }
 type message struct {
 	ID          int64                `json:"id"`
@@ -496,39 +508,164 @@ func (a *account) historyRange(ctx context.Context, owner, peer, receiptPeer str
 	return a.historyWindow(ctx, owner, peer, receiptPeer, before, floor, 0)
 }
 
-func (a *account) historyWindow(ctx context.Context, owner, peer, receiptPeer string, before, floor, around int64) ([]message, error) {
-	if around < 0 {
-		return nil, errors.New("Nieprawidłowa strona.")
+type historyPageBounds struct {
+	beforeAt, beforeID int64
+	floorAt, floorID   int64
+	aroundAt, aroundID int64
+	empty              bool
+}
+
+func historyBounds(ctx context.Context, tx *sql.Tx, owner, peer string, before, floor, around int64) (historyPageBounds, error) {
+	bounds := historyPageBounds{
+		beforeAt: math.MaxInt64, beforeID: math.MaxInt64, floorAt: math.MinInt64, floorID: math.MinInt64,
+		aroundAt: math.MaxInt64, aroundID: math.MaxInt64,
 	}
-	// Calls and group notices use separate ranges of negative IDs. Only this
-	// timeline combines them with real messages.
-	rows, err := a.db.QueryContext(ctx, `WITH timeline AS NOT MATERIALIZED (
-		SELECT m.*,coalesce((SELECT max(e.sent) FROM message_edit e WHERE e.message=m.id),m.sent) AS version,
-			'' AS outcome,0 AS call_seconds,0 AS inbound,NULL AS group_events
-		FROM live_message m WHERE owner=?1 AND peer=?2
+	if before == 0 && floor == 0 && around == 0 {
+		return bounds, nil
+	}
+	var beforeAt, floorAt int64
+	var target sql.NullInt64
+	err := tx.QueryRowContext(ctx, `WITH anchors(id,timeline_at) AS (
+		SELECT id,timeline_at FROM message NOT INDEXED WHERE owner=?1 AND peer=?2 AND id IN (?3,?4,?5)
 		UNION ALL
-		SELECT -id,owner,peer,CASE WHEN inbound THEN peer ELSE owner END,sent,sent,'',0,sent,0,outcome,seconds,inbound,NULL
-		FROM call_history WHERE owner=?1 AND peer=?2
-		UNION ALL
-		SELECT -1099511627776-id,owner,peer,'',at,at,'',0,at,0,'',0,0,events
-		FROM signalberry_group_event WHERE owner=?1 AND peer=?2
-	), anchors(id,timeline_at) AS (
-		SELECT id,timeline_at FROM message WHERE owner=?1 AND peer=?2 AND id IN (?3,?4,?6)
-		UNION ALL
-		SELECT -id,sent FROM call_history WHERE owner=?1 AND peer=?2 AND id IN (-?3,-?4)
+		SELECT -id,sent FROM call_history NOT INDEXED WHERE owner=?1 AND peer=?2 AND id IN (-?3,-?4)
 		UNION ALL
 		SELECT -1099511627776-id,at FROM signalberry_group_event
 		WHERE owner=?1 AND peer=?2 AND id IN (-?3-1099511627776,-?4-1099511627776)
-	), nearby AS (
-		SELECT timeline_at,id FROM timeline WHERE ?6>0
-		AND (timeline_at,id)>=(SELECT timeline_at,id FROM anchors WHERE id=?6)
-		ORDER BY timeline_at,id LIMIT 12
-	), page AS (
-		SELECT m.* FROM timeline m WHERE
-		(?3=0 OR (m.timeline_at,m.id)<(coalesce((SELECT timeline_at FROM anchors WHERE id=?3),0),?3))
-		AND (?4=0 OR (m.timeline_at,m.id)>=(coalesce((SELECT timeline_at FROM anchors WHERE id=?4),0),?4))
-		AND (?6=0 OR (m.timeline_at,m.id)<=(SELECT timeline_at,id FROM nearby ORDER BY timeline_at DESC,id DESC LIMIT 1))
-		ORDER BY m.timeline_at DESC,m.id DESC LIMIT CASE WHEN ?4<>0 THEN -1 ELSE 50 END
+	) SELECT coalesce((SELECT timeline_at FROM anchors WHERE id=?3),0),
+		coalesce((SELECT timeline_at FROM anchors WHERE id=?4),0),
+		(SELECT timeline_at FROM anchors WHERE id=?5)`, owner, peer, before, floor, around).
+		Scan(&beforeAt, &floorAt, &target)
+	if err != nil {
+		return bounds, err
+	}
+	if before != 0 {
+		bounds.beforeAt, bounds.beforeID = beforeAt, before
+	}
+	if floor != 0 {
+		bounds.floorAt, bounds.floorID = floorAt, floor
+	}
+	if around == 0 {
+		return bounds, nil
+	}
+	if !target.Valid {
+		bounds.empty = true
+		return bounds, nil
+	}
+	// Search pages show at most eleven newer entries alongside the target.
+	// Call and group IDs are negative, so a tie with the target belongs before it.
+	err = tx.QueryRowContext(ctx, `WITH nearby AS (
+		SELECT timeline_at,id FROM (
+			SELECT * FROM (
+				SELECT m.timeline_at,m.id FROM message m WHERE m.owner=?1 AND m.peer=?2
+				AND (m.timeline_at,m.id)>=(?3,?4)
+				AND NOT EXISTS(SELECT 1 FROM deleted_message d WHERE (d.owner,d.peer,d.sender,d.sent)=(m.owner,m.peer,m.sender,m.sent))
+				ORDER BY m.timeline_at,m.id LIMIT 12
+			)
+			UNION ALL
+			SELECT * FROM (
+				SELECT sent,-id FROM call_history WHERE owner=?1 AND peer=?2 AND sent>?3
+				ORDER BY sent,id DESC LIMIT 12
+			)
+			UNION ALL
+			SELECT * FROM (
+				SELECT at,-1099511627776-id FROM signalberry_group_event WHERE owner=?1 AND peer=?2 AND at>?3
+				ORDER BY at,id DESC LIMIT 12
+			)
+		) ORDER BY timeline_at,id LIMIT 12
+	) SELECT timeline_at,id FROM nearby ORDER BY timeline_at DESC,id DESC LIMIT 1`,
+		owner, peer, target.Int64, around).Scan(&bounds.aroundAt, &bounds.aroundID)
+	if errors.Is(err, sql.ErrNoRows) {
+		bounds.empty = true
+		err = nil
+	}
+	return bounds, err
+}
+
+func (a *account) historyWindow(ctx context.Context, owner, peer, receiptPeer string, before, floor, around int64) ([]message, error) {
+	return a.readHistoryRows(ctx, owner, peer, receiptPeer, before, floor, around, nil, 0)
+}
+
+func (a *account) readHistoryRows(ctx context.Context, owner, peer, receiptPeer string, before, floor, around int64, ids []int64, maxRows int) ([]message, error) {
+	start := time.Now()
+	if around < 0 {
+		return nil, errors.New("Nieprawidłowa strona.")
+	}
+	tx, err := a.snapshots.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if ids != nil {
+		before, floor, around = 0, 0, 0
+	}
+	bounds, err := historyBounds(ctx, tx, owner, peer, before, floor, around)
+	if err != nil {
+		return nil, err
+	}
+	if bounds.empty {
+		return []message{}, nil
+	}
+	limit := 50
+	if floor != 0 {
+		limit = -1
+		if maxRows > 0 {
+			limit = maxRows
+		}
+	}
+	// Calls and group notices use separate ranges of negative IDs. Only this
+	// timeline combines them with real messages. Select the page from the
+	// chronological indexes before looking up bodies, edits and attachments.
+	keys := `SELECT id,timeline_at FROM (
+			SELECT * FROM (
+				SELECT m.id,m.timeline_at FROM message m
+				WHERE m.owner=?1 AND m.peer=?2
+				AND (m.timeline_at,m.id)<(?3,?4)
+				AND (m.timeline_at,m.id)>=(?6,?7)
+				AND (m.timeline_at,m.id)<=(?8,?9)
+				AND NOT EXISTS(SELECT 1 FROM deleted_message d WHERE (d.owner,d.peer,d.sender,d.sent)=(m.owner,m.peer,m.sender,m.sent))
+				ORDER BY m.timeline_at DESC,m.id DESC LIMIT ?10
+			)
+			UNION ALL
+			SELECT * FROM (
+				SELECT -id,sent FROM call_history WHERE owner=?1 AND peer=?2
+				AND sent BETWEEN ?6 AND min(?3,?8)
+				AND (sent,-id)<(?3,?4)
+				AND (sent,-id)>=(?6,?7)
+				AND (sent,-id)<=(?8,?9)
+				ORDER BY sent DESC,id ASC LIMIT ?10
+			)
+			UNION ALL
+			SELECT * FROM (
+				SELECT -1099511627776-id,at FROM signalberry_group_event WHERE owner=?1 AND peer=?2
+				AND at BETWEEN ?6 AND min(?3,?8)
+				AND (at,-1099511627776-id)<(?3,?4)
+				AND (at,-1099511627776-id)>=(?6,?7)
+				AND (at,-1099511627776-id)<=(?8,?9)
+				ORDER BY at DESC,id ASC LIMIT ?10
+			)
+		) ORDER BY timeline_at DESC,id DESC LIMIT ?10`
+	args := []any{owner, peer, bounds.beforeAt, bounds.beforeID, receiptPeer, bounds.floorAt, bounds.floorID, bounds.aroundAt, bounds.aroundID, limit}
+	if ids != nil {
+		raw, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		keys = "SELECT DISTINCT CAST(value AS INTEGER) AS id FROM json_each(?3)"
+		args = []any{owner, peer, string(raw), nil, receiptPeer}
+	}
+	rows, err := tx.QueryContext(ctx, `WITH timeline AS NOT MATERIALIZED (
+		SELECT m.*,coalesce((SELECT max(e.sent) FROM message_edit e WHERE e.message=m.id),m.sent) AS version,
+			'' AS outcome,0 AS call_seconds,0 AS inbound,NULL AS group_events
+		FROM page_keys k CROSS JOIN live_message m ON m.id=k.id WHERE k.id>0 AND m.owner=?1 AND m.peer=?2
+		UNION ALL
+		SELECT -c.id,c.owner,c.peer,CASE WHEN c.inbound THEN c.peer ELSE c.owner END,c.sent,c.sent,'',0,c.sent,0,c.outcome,c.seconds,c.inbound,NULL
+		FROM page_keys k CROSS JOIN call_history c ON c.id=-k.id WHERE c.owner=?1 AND c.peer=?2 AND k.id<0 AND k.id>-1099511627776
+		UNION ALL
+		SELECT -1099511627776-g.id,g.owner,g.peer,'',g.at,g.at,'',0,g.at,0,'',0,0,g.events
+		FROM page_keys k CROSS JOIN signalberry_group_event g ON g.id=-k.id-1099511627776 WHERE g.owner=?1 AND g.peer=?2 AND k.id<-1099511627776
+	), page_keys AS MATERIALIZED (
+		`+keys+`
 	)
 	SELECT m.id,m.sender=m.owner,m.sent,
 		CASE WHEN m.sender<>m.owner AND substr(m.peer,1,6)='group:' THEN coalesce(
@@ -545,17 +682,18 @@ func (a *account) historyWindow(ctx context.Context, owner, peer, receiptPeer st
 		(SELECT emoji FROM message_reaction WHERE owner=m.owner AND peer=m.peer AND author=m.sender AND target=m.sent
 		 AND reactor<>m.owner AND emoji<>'' ORDER BY stamp DESC LIMIT 1),
 		m.outcome,m.call_seconds,m.inbound, EXISTS(SELECT 1 FROM group_poll WHERE message=m.id), m.group_events
-	FROM page m
+	FROM timeline m
 	LEFT JOIN outgoing_receipt o ON m.sender=m.owner AND o.owner=m.owner AND o.recipient=?5 AND o.sent=m.version
 	LEFT JOIN incoming_read r ON m.sender<>m.owner AND r.owner=m.owner AND r.sender=m.sender AND r.sent=m.version
 	LEFT JOIN message_quote q ON q.message=m.id
-	LEFT JOIN attachment f ON f.message=m.id ORDER BY m.timeline_at DESC,m.id DESC,f.id`, owner, peer, before, floor, receiptPeer, around)
+	LEFT JOIN attachment f ON f.message=m.id ORDER BY m.timeline_at DESC,m.id DESC,f.id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []message{}
 	var groupNames map[string]string
+	var unavailableFiles, backupOnlyFiles int
 	for rows.Next() {
 		var m message
 		var id *int64
@@ -607,9 +745,25 @@ func (a *account) historyWindow(ctx context.Context, owner, peer, receiptPeer st
 			var p signalpb.AttachmentPointer
 			if proto.Unmarshal(pointer, &p) == nil {
 				file.Name = attachmentName(*name, &p)
+				file.Voice = voiceToken(&p)
+				if file.Voice != "" {
+					details := voiceDetails(&p)
+					file.Audio = &details
+				}
 				file.Video = videoToken(&p, file.Name)
 				if file.Video != "" && p.GetWidth() > 0 && p.GetHeight() > 0 {
 					file.Ratio = float64(p.GetHeight()) / float64(p.GetWidth())
+				}
+				if !hasAttachmentTransit(&p) || !hasAttachmentIntegrity(&p) || a.attachmentNotFound(&p) {
+					file.Unavailable = !fileExists(restoredAttachmentPath(a.dir, last.ID, *id, &p)) &&
+						(file.Photo == "" || !fileExists(photoPath(a.dir, last.ID, *id, file.Photo))) &&
+						(file.Video == "" || !fileExists(videoPath(a.dir, last.ID, *id, file.Video, videoExtension(&p, file.Name))))
+					if file.Unavailable {
+						unavailableFiles++
+						if attachmentMarker(&p, archiveAttachmentSourceTag)&archiveHasBackupCDN != 0 {
+							backupOnlyFiles++
+						}
+					}
 				}
 			}
 			last.Files = append(last.Files, file)
@@ -620,6 +774,12 @@ func (a *account) historyWindow(ctx context.Context, owner, peer, receiptPeer st
 	}
 	if err = rows.Close(); err != nil {
 		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	if unavailableFiles != 0 {
+		diagnose(ctx, "history attachments unavailable files=%d backup_only=%d", unavailableFiles, backupOnlyFiles)
 	}
 	for i := range out {
 		if len(out[i].GroupEvents) == 0 {
@@ -637,6 +797,10 @@ func (a *account) historyWindow(ctx context.Context, owner, peer, receiptPeer st
 			event.TargetName = groupNames[event.Target]
 		}
 	}
+	if elapsed := time.Since(start); elapsed >= 300*time.Millisecond {
+		diagnose(ctx, "history loaded elapsed_ms=%d entries=%d older=%t refresh=%t around=%t", elapsed.Milliseconds(),
+			len(out), before != 0, floor != 0, around != 0)
+	}
 	return out, nil
 }
 
@@ -646,7 +810,7 @@ type messageTimes struct {
 	Received  int64                `json:"received"`
 	Delivered int64                `json:"delivered"`
 	Read      int64                `json:"read"`
-	Group     bool                 `json:"group,omitempty"`
+	Group     bool                 `json:"group"`
 	Members   []groupMemberReceipt `json:"members,omitempty"`
 }
 

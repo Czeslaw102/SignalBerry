@@ -4,7 +4,7 @@
 #include <QString>
 
 namespace Diagnostics {
-    void start();
+    void start(bool hubCard = false);
     void stop();
     bool enabled();
     QString exportLogs();

@@ -157,12 +157,12 @@ func TestExportAttachmentUsesActualImageFormatAndRejectsIncompleteFiles(t *testi
 	pointer := &signalpb.AttachmentPointer{
 		FileName: proto.String("photo.jpg"), ContentType: proto.String("image/jpeg"), Size: proto.Uint32(uint32(fixture.Len())),
 	}
-	got, err := a.exportAttachment("", pointer, bytes.NewReader(fixture.Bytes()))
+	got, err := a.exportAttachment(command{}, pointer, bytes.NewReader(fixture.Bytes()))
 	if err != nil || got != (savedAttachment{Name: "photo.png", Folder: "photos"}) {
 		t.Fatalf("export = %+v, %v", got, err)
 	}
 	pointer.Size = proto.Uint32(pointer.GetSize() + 1)
-	if _, err := a.exportAttachment("", pointer, bytes.NewReader(fixture.Bytes())); err == nil {
+	if _, err := a.exportAttachment(command{}, pointer, bytes.NewReader(fixture.Bytes())); err == nil {
 		t.Fatal("exported an incomplete photo")
 	}
 	entries, err := os.ReadDir(filepath.Join(photos, "SignalBerry"))

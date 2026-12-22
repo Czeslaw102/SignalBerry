@@ -38,12 +38,20 @@ Container {
     }
     property bool sending: false
     property bool canSend: false
+    property bool canRecord: false
+    property bool recording: false
+    property bool voiceDraft: false
+    property bool canSendVoice: false
+    property real voiceElapsed: 0
     signal pickFile()
     signal toggleEmoji()
     signal draftChanged(string value)
     signal clearFile()
     signal submit(bool openingEnter)
     signal openMenu()
+    signal startVoice()
+    signal sendVoice()
+    signal discardVoice()
     horizontalAlignment: HorizontalAlignment.Fill
     background: Color.create(appSettings.colors.panel)
 
@@ -85,15 +93,43 @@ Container {
         }
     }
     Container {
+        visible: composer.recording || composer.voiceDraft
         horizontalAlignment: HorizontalAlignment.Fill
-        leftPadding: ui.du(0.55)
-        rightPadding: ui.du(0.55)
-        topPadding: ui.du(0.45)
-        bottomPadding: ui.du(0.45)
+        leftPadding: ui.du(0.6)
+        rightPadding: ui.du(0.6)
+        background: Color.create(appSettings.colors.panel)
+        layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+        IconAction {
+            title: qsTr("Usuń nagranie")
+            icon: "file:///usr/share/icons/bb_action_delete.png"
+            onTriggered: composer.discardVoice()
+        }
+        Label {
+            verticalAlignment: VerticalAlignment.Center
+            layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+            text: composer.recording ? qsTr("● Nagrywanie %1").arg(Format.audioClock(composer.voiceElapsed))
+                : qsTr("Nagranie %1").arg(Format.audioClock(composer.voiceElapsed))
+            textFormat: TextFormat.Plain
+            textStyle.fontSize: FontSize.PercentageValue
+            textStyle.fontSizeValue: 0.88 * appSettings.textScale
+            textStyle.color: composer.recording ? Color.create("#FF7474") : Color.create(appSettings.colors.text)
+        }
+        IconAction {
+            title: qsTr("Wyślij nagranie")
+            icon: "file:///usr/share/icons/bb_action_sendtextmessage.png"
+            emphasized: true
+            enabled: composer.canSendVoice
+            onTriggered: composer.sendVoice()
+        }
+    }
+    Container {
+        visible: !composer.recording && !composer.voiceDraft
+        horizontalAlignment: HorizontalAlignment.Fill
         layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
 
         IconAction {
-            size: ui.du(appSettings.compact ? 8 : 9)
+            size: ui.du(appSettings.compact ? 6.5 : 7.5)
+            iconScale: 0.9
             title: composer.picking ? qsTr("Zamknij emoji") : qsTr("Emoji")
             icon: "asset:///images/emoji.png"
             emphasized: composer.picking
@@ -101,58 +137,73 @@ Container {
             focusPolicy: FocusPolicy.Key
             onTriggered: composer.toggleEmoji()
         }
-        TextArea {
-            id: draft
-            hintText: qsTr("Wiadomość")
-            editable: !composer.sending
-            textFormat: TextFormat.Plain
-            inputMode: composer.picking ? TextAreaInputMode.Custom : TextAreaInputMode.Text
-            focusRetentionPolicyFlags: FocusRetentionPolicy.LoseToFocusable
-            keyListeners: KeyListener {
-                onKeyPressed: {
-                    if (appSettings.enterSends && draft.focused && !event.shiftPressed && !event.ctrlPressed &&
-                            !event.altPressed && Format.isEnterKey(event) && composer.canSend)
-                        composer.submit(true)
-                }
-            }
-            autoSize.maxLineCount: 4
+        Container {
             layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-            verticalAlignment: VerticalAlignment.Center
-            backgroundVisible: false
-            textStyle.base: composer.emojiStyle
-            textStyle.fontSize: FontSize.PercentageValue
-            textStyle.fontSizeValue: appSettings.textScale
-            textStyle.color: Color.create(appSettings.colors.text)
-            onTextChanging: composer.updateText(text)
-            input {
-                flags: composer.picking ? TextInputFlag.VirtualKeyboardOff : TextInputFlag.Default
-                submitKey: appSettings.enterSends ? SubmitKey.Send : SubmitKey.EnterKey
-                submitKeyFocusBehavior: SubmitKeyFocusBehavior.Keep
-                onSubmitted: {
-                    if (appSettings.enterSends) {
-                        if (composer.canSend) composer.submit(false)
-                    } else if (!composer.sending) {
-                        composer.insertText("\n")
+            verticalAlignment: VerticalAlignment.Fill
+            background: Color.create(appSettings.colors.page)
+            topPadding: ui.du(0.5)
+            bottomPadding: ui.du(0.5)
+            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+
+            TextArea {
+                id: draft
+                hintText: qsTr("Wiadomość")
+                editable: !composer.sending
+                textFormat: TextFormat.Plain
+                inputMode: composer.picking ? TextAreaInputMode.Custom : TextAreaInputMode.Text
+                focusRetentionPolicyFlags: FocusRetentionPolicy.LoseToFocusable
+                keyListeners: KeyListener {
+                    onKeyPressed: {
+                        if (appSettings.enterSends && draft.focused && !event.shiftPressed && !event.ctrlPressed &&
+                                !event.altPressed && Format.isEnterKey(event) && composer.canSend)
+                            composer.submit(true)
+                    }
+                }
+                autoSize.maxLineCount: 5
+                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                verticalAlignment: VerticalAlignment.Center
+                backgroundVisible: false
+                focusHighlightEnabled: false
+                textStyle.base: composer.emojiStyle
+                textStyle.fontSize: FontSize.PercentageValue
+                textStyle.fontSizeValue: appSettings.textScale
+                textStyle.color: Color.create(appSettings.colors.text)
+                onTextChanging: composer.updateText(text)
+                onTextChanged: composer.updateText(draft.text)
+                input {
+                    flags: composer.picking ? TextInputFlag.VirtualKeyboardOff : TextInputFlag.Default
+                    submitKey: appSettings.enterSends ? SubmitKey.Send : SubmitKey.EnterKey
+                    submitKeyFocusBehavior: SubmitKeyFocusBehavior.Keep
+                    onSubmitted: {
+                        if (appSettings.enterSends) {
+                            if (composer.canSend) composer.submit(false)
+                        } else if (!composer.sending) {
+                            composer.insertText("\n")
+                        }
                     }
                 }
             }
-        }
-        IconAction {
-            size: ui.du(appSettings.compact ? 8 : 9)
-            title: qsTr("Dołącz plik")
-            icon: "asset:///images/attach_action.png"
-            enabled: !composer.sending && !composer.editing && !composer.attachmentBusy
-            focusPolicy: FocusPolicy.Key
-            onTriggered: composer.pickFile()
-        }
-        IconAction {
-            size: ui.du(appSettings.compact ? 8 : 9)
-            title: qsTr("Wyślij")
-            icon: "file:///usr/share/icons/bb_action_sendtextmessage.png"
-            focusPolicy: FocusPolicy.Key
-            emphasized: true
-            enabled: composer.canSend
-            onTriggered: composer.submit(false)
+            IconAction {
+                size: ui.du(appSettings.compact ? 7 : 8)
+                iconScale: 0.75
+                verticalAlignment: VerticalAlignment.Bottom
+                title: qsTr("Dołącz plik")
+                icon: "asset:///images/attach_action.png"
+                enabled: !composer.sending && !composer.editing && !composer.attachmentBusy
+                focusPolicy: FocusPolicy.Key
+                onTriggered: composer.pickFile()
+            }
+            IconAction {
+                size: ui.du(appSettings.compact ? 7 : 8)
+                iconScale: 0.75
+                verticalAlignment: VerticalAlignment.Bottom
+                title: composer.canRecord ? qsTr("Nagraj wiadomość głosową") : qsTr("Wyślij")
+                icon: composer.canRecord ? "asset:///images/voice_record.png" : "file:///usr/share/icons/bb_action_sendtextmessage.png"
+                focusPolicy: FocusPolicy.Key
+                emphasized: true
+                enabled: composer.canSend || composer.canRecord
+                onTriggered: composer.canRecord ? composer.startVoice() : composer.submit(false)
+            }
         }
         IconAction {
             size: ui.du(appSettings.compact ? 8 : 9)

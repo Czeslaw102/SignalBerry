@@ -1,0 +1,82 @@
+// SignalBerry integration with the pinned signalmeow transport.
+package signalmeow
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/rpc/messages"
+	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
+)
+
+type sentQueueKey struct{}
+
+// WithSentQueue redirects only sent transcripts after the recipient send.
+func WithSentQueue(ctx context.Context, enqueue func(context.Context, *signalpb.SyncMessage_Sent) bool) context.Context {
+	return context.WithValue(ctx, sentQueueKey{}, enqueue)
+}
+
+func queueSentTranscript(ctx context.Context, content *signalpb.Content) bool {
+	sent := content.GetSyncMessage().GetSent()
+	enqueue, _ := ctx.Value(sentQueueKey{}).(func(context.Context, *signalpb.SyncMessage_Sent) bool)
+	return sent != nil && enqueue != nil && enqueue(ctx, sent)
+}
+
+// SendSentTranscript can only address the authenticated account's other devices.
+func (cli *Client) SendSentTranscript(ctx context.Context, sent *signalpb.SyncMessage_Sent) error {
+	_, err := cli.sendContent(ctx, cli.Store.ACIServiceID(), sent.GetTimestamp(), syncSentMessage(sent), 0, false, nil, nil)
+	return err
+}
+
+// The authenticated sync RPC takes the same per-device ciphertexts, with its own enum.
+func (cli *Client) sendOwnDeviceBundle(ctx context.Context, outgoing MyMessages) error {
+	bundle := &messages.IndividualRecipientMessageBundle{Timestamp: outgoing.Timestamp,
+		Messages: make(map[uint32]*messages.IndividualRecipientMessageBundle_Message, len(outgoing.Messages))}
+	for _, m := range outgoing.Messages {
+		var typ messages.SendMessageType
+		switch signalpb.Envelope_Type(m.Type) {
+		case signalpb.Envelope_PREKEY_MESSAGE:
+			typ = messages.SendMessageType_PREKEY_MESSAGE
+		case signalpb.Envelope_DOUBLE_RATCHET:
+			typ = messages.SendMessageType_DOUBLE_RATCHET
+		default:
+			return fmt.Errorf("unexpected sync envelope type %d", m.Type)
+		}
+		payload, err := base64.StdEncoding.DecodeString(m.Content)
+		if err != nil {
+			return err
+		}
+		bundle.Messages[uint32(m.DestinationDeviceID)] = &messages.IndividualRecipientMessageBundle_Message{
+			Type: typ, RegistrationId: uint32(m.DestinationRegistrationID), Payload: payload,
+		}
+	}
+	response, err := cli.GRPC.Messages.SendSyncMessage(ctx, &messages.SendSyncMessageRequest{Urgent: outgoing.Urgent, Messages: bundle})
+	if err != nil {
+		return err
+	}
+	if response.GetSuccess() != nil {
+		return nil
+	}
+	if mismatch := response.GetMismatchedDevices(); mismatch != nil {
+		var devices SingleRecipient409410Response
+		for _, id := range mismatch.GetMissingDevices() {
+			devices.MissingDevices = append(devices.MissingDevices, uint(id))
+		}
+		for _, id := range mismatch.GetExtraDevices() {
+			devices.ExtraDevices = append(devices.ExtraDevices, uint(id))
+		}
+		for _, id := range mismatch.GetStaleDevices() {
+			devices.StaleDevices = append(devices.StaleDevices, uint(id))
+		}
+		if err := cli.handle409410(ctx, cli.Store.ACIServiceID(), devices); err != nil {
+			return err
+		}
+		return ErrDevicesChanged
+	}
+	if response.GetChallengeRequired() != nil {
+		return ErrRateLimited
+	}
+	return errors.New("sync RPC did not confirm delivery")
+}

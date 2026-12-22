@@ -10,7 +10,7 @@ import (
 	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 )
 
-func (a *account) link() error {
+func (a *account) link(history bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.state.State != "unlinked" {
@@ -23,7 +23,7 @@ func (a *account) link() error {
 		defer a.wg.Done()
 		var qrReceived bool
 		var failure error
-		for r := range signalmeow.PerformProvisioning(a.ctx, a.devices, "SignalBerry", false) {
+		for r := range signalmeow.PerformProvisioning(a.ctx, a.devices, "SignalBerry", history) {
 			if r.Err != nil {
 				failure = r.Err
 				break

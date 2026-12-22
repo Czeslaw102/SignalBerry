@@ -114,6 +114,10 @@ func (a *account) setVisible(r command) {
 	const visibilityLease = 7 * time.Second
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	peer, until := &a.visiblePeer, &a.visibleUntil
+	if r.HubCard {
+		peer, until = &a.cardPeer, &a.cardUntil
+	}
 	if r.Visible && r.Owner != "" && a.state.Owner == r.Owner {
 		now := time.Now()
 		resumed := !a.lastForeground.IsZero() && now.Sub(a.lastForeground) > visibilityLease
@@ -125,11 +129,11 @@ func (a *account) setVisible(r command) {
 			}
 		}
 		a.lastForeground = now
-		a.visiblePeer = r.Peer
-		a.visibleUntil = now.Add(visibilityLease)
+		*peer = r.Peer
+		*until = now.Add(visibilityLease)
 	} else {
-		a.visiblePeer = ""
-		a.visibleUntil = time.Time{}
+		*peer = ""
+		*until = time.Time{}
 	}
 }
 
@@ -270,7 +274,9 @@ func (a *account) publishNextHubJob(hub *hubClient, owner string, cli *signalmeo
 	}
 	a.mu.Lock()
 	current := a.state.Owner == owner
-	visible := a.visiblePeer == n.peer && time.Now().Before(a.visibleUntil)
+	now := time.Now()
+	visible := (a.visiblePeer == n.peer && now.Before(a.visibleUntil)) ||
+		(a.cardPeer == n.peer && now.Before(a.cardUntil))
 	a.mu.Unlock()
 	if !current {
 		return sql.ErrNoRows

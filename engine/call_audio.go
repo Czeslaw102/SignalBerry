@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +17,14 @@ const (
 	callOpusMaxBytes = 1275
 	callSpeakerOff   = 0xff00
 	callSpeakerOn    = 0xff01
+	callMicrophone   = 0xff10
+)
+
+type microphoneEffects uint16
+
+const (
+	micDenoise microphoneEffects = 1 << iota
+	micBoost
 )
 
 type callAudioDevice struct {
@@ -24,14 +33,15 @@ type callAudioDevice struct {
 	capture  <-chan []byte
 	playback chan []byte
 	route    chan bool
+	mic      chan microphoneEffects
 	quality  *callQuality
 }
 
-func openCallAudio(parent context.Context, program string, quality *callQuality) (*callAudioDevice, error) {
+func openCallAudio(parent context.Context, program string, effects microphoneEffects, quality *callQuality) (*callAudioDevice, error) {
 	ctx, cancel := context.WithCancel(parent)
-	var args []string
+	args := []string{"--mic-effects=" + strconv.Itoa(int(effects))}
 	if quality != nil {
-		args = []string{"--diagnostics"}
+		args = append(args, "--diagnostics")
 	}
 	cmd := exec.CommandContext(ctx, program, args...)
 	in, err := cmd.StdinPipe()
@@ -68,7 +78,8 @@ func openCallAudio(parent context.Context, program string, quality *callQuality)
 		return nil, err
 	}
 	frames := make(chan []byte, 4)
-	d := &callAudioDevice{cancel: cancel, ended: make(chan struct{}), capture: frames, playback: make(chan []byte, 6), route: make(chan bool, 1), quality: quality}
+	d := &callAudioDevice{cancel: cancel, ended: make(chan struct{}), capture: frames, playback: make(chan []byte, 6),
+		route: make(chan bool, 1), mic: make(chan microphoneEffects, 1), quality: quality}
 	logsDone := make(chan struct{})
 	go func() {
 		defer close(logsDone)
@@ -76,7 +87,7 @@ func openCallAudio(parent context.Context, program string, quality *callQuality)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if strings.HasPrefix(line, "capture ") || strings.HasPrefix(line, "playback ") || strings.HasPrefix(line, "audio shutdown ") ||
-				strings.HasPrefix(line, "route ") || strings.HasPrefix(line, "opus ") {
+				strings.HasPrefix(line, "route ") || strings.HasPrefix(line, "opus ") || strings.HasPrefix(line, "audio helper ") {
 				diagnose(parent, "call audio device %s", line)
 			}
 		}
@@ -110,6 +121,7 @@ func openCallAudio(parent context.Context, program string, quality *callQuality)
 		for {
 			var kind uint16
 			var frame []byte
+			microphoneUpdate := false
 			select {
 			case <-ctx.Done():
 				return
@@ -118,6 +130,9 @@ func openCallAudio(parent context.Context, program string, quality *callQuality)
 				if speaker {
 					kind = callSpeakerOn
 				}
+			case effects := <-d.mic:
+				kind = callMicrophone | uint16(effects)
+				microphoneUpdate = true
 			case frame = <-d.playback:
 				kind = uint16(len(frame))
 			}
@@ -129,8 +144,12 @@ func openCallAudio(parent context.Context, program string, quality *callQuality)
 				started = time.Now()
 			}
 			if _, err := in.Write(buffer[:2+len(frame)]); err != nil {
+				diagnose(parent, "call audio helper pipe write failed error=%s", diagnosticError(err))
 				cancel()
 				return
+			}
+			if microphoneUpdate {
+				diagnose(parent, "call audio helper microphone command sent flags=%d", kind&3)
 			}
 			if quality != nil {
 				duration := time.Since(started).Microseconds()
@@ -184,4 +203,12 @@ func (d *callAudioDevice) setSpeaker(on bool) {
 	default:
 	}
 	d.route <- on
+}
+
+func (d *callAudioDevice) setMicrophone(effects microphoneEffects) {
+	select {
+	case <-d.mic:
+	default:
+	}
+	d.mic <- effects
 }

@@ -18,9 +18,11 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "call-microphone.h"
 
-enum { SampleRate = 16000, FrameSamples = 960, MaxSamples = 1920, MaxOpus = 1275,
+enum { SampleRate = MicSampleRate, FrameSamples = 3 * MicBlock, MaxSamples = 1920, MaxOpus = 1275,
        RequestedFragment = 1024, MaxFragment = 8192, SpeakerOff = 0xff00, SpeakerOn = 0xff01,
+       MicrophoneControl = 0xff10,
        PlaybackPrime = SampleRate * 2 * 120 / 1000, PlaybackLimit = SampleRate * 2 * 240 / 1000 };
 
 typedef struct {
@@ -29,6 +31,7 @@ typedef struct {
     int channel;
     int fragment;
     int stopping;
+    unsigned microphone;
 } Device;
 
 typedef struct {
@@ -36,11 +39,11 @@ typedef struct {
 } AudioTiming;
 
 typedef struct {
-    AudioTiming pcm, codec, cpu, pipe;
+    AudioTiming pcm, codec, cpu, pipe, dsp, dsp_cpu;
     uint64_t from_us, frames, plc, decoded_errors, pcm_errors;
     uint64_t underruns, trimmed_bytes;
-    uint64_t level_samples, squares, clipped;
-    unsigned peak, decoded_min, decoded_max;
+    MicrophoneMetrics mic;
+    unsigned effects, requested_effects, decoded_min, decoded_max;
 } AudioQuality;
 
 static int diagnostics;
@@ -61,29 +64,48 @@ static void observe_timing(AudioTiming *timing, clockid_t source, uint64_t start
     if (elapsed > timing->max_us) timing->max_us = elapsed;
 }
 
-static void observe_microphone(AudioQuality *stats, const opus_int16 *samples) {
-    stats->level_samples += FrameSamples;
-    for (int i = 0; i < FrameSamples; i++) {
-        unsigned amplitude = (unsigned)abs(samples[i]);
-        stats->squares += (uint64_t)amplitude * amplitude;
-        if (amplitude > stats->peak) stats->peak = amplitude;
-        if (amplitude >= 32760) stats->clipped++;
-    }
-}
-
 static uint64_t mean_us(AudioTiming timing) {
     return timing.count ? timing.total_us / timing.count : 0;
 }
 
-static void report_quality(AudioQuality *stats, const char *direction) {
+static double rms_dbfs(const MicrophoneLevel *level) {
+    if (!level->samples || !level->squares) return -96.0;
+    return 10.0 * log10((double)level->squares / ((double)level->samples * 32768.0 * 32768.0));
+}
+
+static double gain_db(double gain_q15) {
+    return gain_q15 > 0 ? 20.0 * log10(gain_q15 / 32768.0) : 0.0;
+}
+
+static void report_microphone(const AudioQuality *stats, const char *reason, uint64_t window_ms) {
+    const MicrophoneMetrics *mic = &stats->mic;
+    if (!mic->raw.samples) return;
+    const MicrophoneLevel *output = mic->output.samples ? &mic->output : &mic->raw;
+    const MicrophoneLevel *filtered = !(stats->effects & MicDenoise) ? &mic->raw :
+        mic->filtered.samples ? &mic->filtered : output;
+    fprintf(stderr, "capture microphone quality reason=%s window_ms=%llu requested=%u applied=%u samples=%llu "
+        "raw_dbfs=%.1f denoised_dbfs=%.1f output_dbfs=%.1f raw_peak=%u denoised_peak=%u output_peak=%u "
+        "raw_clipped=%llu output_clipped=%llu boost_blocks=%u limited_blocks=%u "
+        "gain_min_db=%.1f gain_avg_db=%.1f gain_max_db=%.1f dsp_wall_us_avg=%llu dsp_wall_us_max=%llu "
+        "dsp_cpu_us_avg=%llu dsp_cpu_us_max=%llu\n",
+        reason, (unsigned long long)window_ms, stats->requested_effects, stats->effects,
+        (unsigned long long)mic->raw.samples, rms_dbfs(&mic->raw), rms_dbfs(filtered), rms_dbfs(output),
+        mic->raw.peak, filtered->peak, output->peak, (unsigned long long)mic->raw.clipped,
+        (unsigned long long)output->clipped, mic->blocks, mic->limited_blocks, gain_db(mic->min_gain_q15),
+        gain_db(mic->blocks ? (double)mic->total_gain_q15 / mic->blocks : 0.0), gain_db(mic->max_gain_q15),
+        (unsigned long long)mean_us(stats->dsp), (unsigned long long)stats->dsp.max_us,
+        (unsigned long long)mean_us(stats->dsp_cpu), (unsigned long long)stats->dsp_cpu.max_us);
+}
+
+static void report_quality(AudioQuality *stats, const char *direction, const char *reason) {
     uint64_t now = audio_clock_us(CLOCK_MONOTONIC);
-    if (!stats->from_us || now < stats->from_us || now - stats->from_us < 2000000) return;
-    double power = stats->level_samples ? (double)stats->squares / (double)stats->level_samples : 0.0;
-    double dbfs = power > 0.0 ? 10.0 * log10(power / (32768.0 * 32768.0)) : -96.0;
+    if (!stats->from_us || now < stats->from_us || (!reason && now - stats->from_us < 2000000)) return;
+    uint64_t window_ms = (now - stats->from_us) / 1000;
+    report_microphone(stats, reason ? reason : "interval", window_ms);
     fprintf(stderr, "%s quality window_ms=%llu frames=%llu plc=%llu decoder_errors=%llu pcm_errors=%llu "
         "underruns=%llu trimmed_bytes=%llu "
         "pcm_us_avg=%llu pcm_us_max=%llu codec_us_avg=%llu codec_us_max=%llu "
-        "codec_cpu_samples=%llu codec_cpu_us_avg=%llu codec_cpu_us_max=%llu pipe_us_max=%llu "
+        "codec_cpu_samples=%llu codec_cpu_us_avg=%llu codec_cpu_us_max=%llu pipe_us_max=%llu dsp_us_avg=%llu dsp_us_max=%llu "
         "decoded_min_ms=%.1f decoded_max_ms=%.1f mic_samples=%llu mic_rms_dbfs=%.1f mic_peak=%u mic_clipped=%llu\n",
         direction, (unsigned long long)((now - stats->from_us) / 1000),
         (unsigned long long)stats->frames, (unsigned long long)stats->plc,
@@ -93,10 +115,15 @@ static void report_quality(AudioQuality *stats, const char *direction) {
         (unsigned long long)mean_us(stats->codec), (unsigned long long)stats->codec.max_us,
         (unsigned long long)stats->cpu.count, (unsigned long long)mean_us(stats->cpu), (unsigned long long)stats->cpu.max_us,
         (unsigned long long)stats->pipe.max_us,
+        (unsigned long long)mean_us(stats->dsp), (unsigned long long)stats->dsp.max_us,
         stats->decoded_min * 1000.0 / SampleRate, stats->decoded_max * 1000.0 / SampleRate,
-        (unsigned long long)stats->level_samples, dbfs, stats->peak, (unsigned long long)stats->clipped);
+        (unsigned long long)stats->mic.raw.samples, rms_dbfs(&stats->mic.raw), stats->mic.raw.peak,
+        (unsigned long long)stats->mic.raw.clipped);
+    unsigned requested = stats->requested_effects, applied = stats->effects;
     memset(stats, 0, sizeof(*stats));
     stats->from_us = now;
+    stats->requested_effects = requested;
+    stats->effects = applied;
 }
 
 static int read_all(int fd, void *data, size_t length) {
@@ -218,6 +245,8 @@ static void *capture_audio(void *arg) {
     size_t pending = 0;
     int faults = 0;
     AudioQuality stats = {0};
+    MicrophoneProcessor mic = {0};
+    unsigned configured = 0xff;
     if (diagnostics) stats.from_us = audio_clock_us(CLOCK_MONOTONIC);
     struct pollfd source = {snd_pcm_file_descriptor(device->pcm, device->channel), POLLIN, 0};
     while (!__atomic_load_n(&device->stopping, __ATOMIC_RELAXED)) {
@@ -244,13 +273,32 @@ static void *capture_audio(void *arg) {
         }
         if (got > 0) pending += (size_t)got & ~(size_t)1;
         while (pending >= FrameSamples * 2) {
+            const unsigned effects = __atomic_load_n(&device->microphone, __ATOMIC_RELAXED);
+            if (effects != configured) {
+                if (diagnostics && configured != 0xff) report_quality(&stats, "capture", "setting_change");
+                uint64_t started = diagnostics ? audio_clock_us(CLOCK_MONOTONIC) : 0;
+                microphone_set_effects(&mic, effects);
+                configured = effects;
+                stats.requested_effects = effects;
+                stats.effects = mic.effects;
+                if (diagnostics || mic.effects != effects)
+                    fprintf(stderr, "capture microphone requested=%u applied=%u denoise=%u boost=%u setup_us=%llu\n",
+                        effects, mic.effects, !!(mic.effects & MicDenoise), !!(mic.effects & MicBoost),
+                        (unsigned long long)(started ? audio_clock_us(CLOCK_MONOTONIC) - started : 0));
+            }
+            if (mic.effects || diagnostics) {
+                start = diagnostics && mic.effects ? audio_clock_us(CLOCK_MONOTONIC) : 0;
+                uint64_t dsp_cpu = diagnostics && mic.effects ? audio_clock_us(CLOCK_THREAD_CPUTIME_ID) : 0;
+                microphone_process(&mic, samples, FrameSamples, diagnostics ? &stats.mic : NULL);
+                observe_timing(&stats.dsp, CLOCK_MONOTONIC, start);
+                observe_timing(&stats.dsp_cpu, CLOCK_THREAD_CPUTIME_ID, dsp_cpu);
+            }
             uint64_t cpu_start = diagnostics ? audio_clock_us(CLOCK_THREAD_CPUTIME_ID) : 0;
             start = diagnostics ? audio_clock_us(CLOCK_MONOTONIC) : 0;
             int size = opus_encode(codec, samples, FrameSamples, packet + 2, MaxOpus);
             if (diagnostics) {
                 observe_timing(&stats.codec, CLOCK_MONOTONIC, start);
                 observe_timing(&stats.cpu, CLOCK_THREAD_CPUTIME_ID, cpu_start);
-                observe_microphone(&stats, samples);
                 stats.frames++;
             }
             if (size < 0) {
@@ -266,9 +314,11 @@ static void *capture_audio(void *arg) {
             pending -= FrameSamples * 2;
             memmove(samples, samples + FrameSamples, pending);
         }
-        if (diagnostics) report_quality(&stats, "capture");
+        if (diagnostics) report_quality(&stats, "capture", NULL);
     }
 done:
+    if (diagnostics) report_quality(&stats, "capture", "end");
+    microphone_set_effects(&mic, 0);
     opus_encoder_destroy(codec);
     close(STDOUT_FILENO);
     return (void *)(intptr_t)result;
@@ -354,10 +404,17 @@ int main(int argc, char **argv) {
         if (play_ringtone(argv[2]) || stop_requested(0)) return 0;
         return play_ringtone("/usr/share/sounds/notification_phone_ringer.wav") ? 0 : 7;
     }
-    diagnostics = argc == 2 && strcmp(argv[1], "--diagnostics") == 0;
-    if (argc != 1 && !diagnostics) return 1;
-    signal(SIGPIPE, SIG_IGN);
     Device capture = {0}, playback = {0};
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--diagnostics") == 0)
+            diagnostics = 1;
+        else if (strncmp(argv[i], "--mic-effects=", 14) == 0 && argv[i][14] >= '0' &&
+                 argv[i][14] <= '3' && argv[i][15] == '\0')
+            capture.microphone = (unsigned)(argv[i][14] - '0');
+        else
+            return 1;
+    }
+    signal(SIGPIPE, SIG_IGN);
     if (!open_device(&capture, 1) || !open_device(&playback, 0)) {
         close_device(&playback);
         close_device(&capture);
@@ -389,7 +446,7 @@ int main(int argc, char **argv) {
     opus_int16 samples[MaxFragment + PlaybackLimit / 2 + MaxSamples];
     unsigned char packet[MaxOpus], header[2];
     size_t pending = 0;
-    const size_t prime = playback.fragment * 2 > PlaybackPrime ? playback.fragment * 2 : PlaybackPrime;
+    size_t prime = playback.fragment * 2 > PlaybackPrime ? playback.fragment * 2 : PlaybackPrime;
     const size_t limit = prime > PlaybackLimit ? prime : PlaybackLimit;
     int faults = 0, primed = 0, result = 0;
     AudioQuality stats = {0};
@@ -403,6 +460,10 @@ int main(int argc, char **argv) {
             route(&playback, size == SpeakerOn);
             continue;
         }
+        if ((size & ~3u) == MicrophoneControl) {
+            __atomic_store_n(&capture.microphone, size & 3u, __ATOMIC_RELAXED);
+            continue;
+        }
         if (size > MaxOpus || (size && !read_all(STDIN_FILENO, packet, size))) break;
         if (diagnostics) observe_timing(&stats.pipe, CLOCK_MONOTONIC, start);
         uint64_t cpu_start = diagnostics ? audio_clock_us(CLOCK_THREAD_CPUTIME_ID) : 0;
@@ -414,7 +475,7 @@ int main(int argc, char **argv) {
             observe_timing(&stats.cpu, CLOCK_THREAD_CPUTIME_ID, cpu_start);
             if (decoded <= 0) {
                 stats.decoded_errors++;
-                report_quality(&stats, "playback");
+                report_quality(&stats, "playback", NULL);
             } else if (!size) {
                 stats.plc++;
             } else {
@@ -451,7 +512,12 @@ int main(int argc, char **argv) {
                 snd_pcm_channel_status_t status = {0};
                 status.channel = playback.channel;
                 int status_rc = snd_pcm_plugin_status(playback.pcm, &status);
-                if (status.status == SND_PCM_STATUS_UNDERRUN) stats.underruns++;
+                if (status_rc == 0 && status.status == SND_PCM_STATUS_UNDERRUN) {
+                    stats.underruns++;
+                    // Give the driver one more fragment of headroom after a real underrun.
+                    prime += playback.fragment;
+                    if (prime > limit) prime = limit;
+                }
                 if (!faults) fprintf(stderr, "playback short=%d errno=%d status=%d status_rc=%d pending=%u\n",
                     wrote, write_error, status.status, status_rc, (unsigned)pending);
                 if (++faults >= 20 ||
@@ -466,7 +532,7 @@ int main(int argc, char **argv) {
             }
             faults = 0;
         }
-        if (diagnostics) report_quality(&stats, "playback");
+        if (diagnostics) report_quality(&stats, "playback", NULL);
     }
 done:
     __atomic_store_n(&capture.stopping, 1, __ATOMIC_RELAXED);

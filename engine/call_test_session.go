@@ -94,7 +94,7 @@ func (a *account) startCallTest(parent context.Context, req command) (any, error
 	if !p.peer.IsEmpty() && peer != p.peer {
 		return nil, errors.New("Tryb testowy jest ograniczony do skonfigurowanego kontaktu.")
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(withCallLog(parent))
 	defer cancel()
 	var randomID [8]byte
 	if _, err := rand.Read(randomID[:]); err != nil {
@@ -112,10 +112,10 @@ func (a *account) startCallTest(parent context.Context, req command) (any, error
 	p.mu.Unlock()
 	defer p.end(test)
 	started := time.Now()
-	diagnose(a.ctx, "call test started")
+	diagnose(ctx, "call session started inbound=false")
 	result, err := test.run(ctx, a, cli)
 	test.saveHistory(a, req.Owner, started.UnixMilli(), result, err, ctx.Err() != nil)
-	diagnose(a.ctx, "call test finished stage=%s result=%s elapsed_ms=%d error=%s",
+	diagnose(ctx, "call session finished stage=%s result=%s elapsed_ms=%d error=%s",
 		test.stage.Load().(string), result, time.Since(started).Milliseconds(), diagnosticError(err))
 	return result, err
 }
@@ -281,13 +281,20 @@ func (test *callTestSession) run(callCtx context.Context, a *account, cli *signa
 	defer agent.Close()
 	started := time.Now()
 	gatherCtx, stopGathering := context.WithTimeout(ctx, 12*time.Second)
-	candidates, err := gatherCallTestCandidates(gatherCtx, agent)
-	diagnose(ctx, "call test TURN gather candidates=%d wait=%s elapsed_ms=%d error=%s",
-		len(candidates), diagnosticError(gatherCtx.Err()), time.Since(started).Milliseconds(), diagnosticError(err))
-	stopGathering()
-	if err != nil || len(candidates) == 0 {
+	defer stopGathering()
+	updates, err := callCandidates(gatherCtx, agent)
+	if err != nil {
+		return "", err
+	}
+	var first ice.Candidate
+	select {
+	case first = <-updates:
+	case <-gatherCtx.Done():
+	}
+	if first == nil {
 		return "", errors.New("Nie udało się połączyć z serwerem rozmów Signala.")
 	}
+	diagnose(ctx, "call first relay ready elapsed_ms=%d", time.Since(started).Milliseconds())
 	ufrag, pwd, err := agent.GetLocalUserCredentials()
 	if err != nil {
 		return "", err
@@ -340,21 +347,45 @@ func (test *callTestSession) run(callCtx context.Context, a *account, cli *signa
 	if err != nil || len(callee) != 33 {
 		return "", errors.New("Brakuje kluczy potrzebnych do szyfrowania rozmowy.")
 	}
-	media := &callMediaConfig{private: key, caller: caller[1:], callee: callee[1:], audioProgram: nativeProgram(a.dir, "signalberry-audio"), inbound: test.offer != nil}
+	media := &callMediaConfig{private: key, caller: caller[1:], callee: callee[1:],
+		audioProgram: nativeProgram(a.dir, "signalberry-audio"), inbound: test.offer != nil}
 	if media.inbound {
 		media.caller, media.callee = media.callee, media.caller
 	} else {
 		test.stage.Store("offer")
 	}
-	batch := &signalpb.CallMessage{DestinationDeviceId: target}
-	for _, candidate := range candidates {
-		batch.IceUpdate = append(batch.IceUpdate, &signalpb.CallMessage_IceUpdate{Id: &test.id, Opaque: ringRTCCandidate(candidate)})
+	sendCandidate := func(sendCtx context.Context, candidate ice.Candidate) error {
+		update := &signalpb.CallMessage_IceUpdate{Id: &test.id, Opaque: ringRTCCandidate(candidate)}
+		err := a.sendCallTestSignal(sendCtx, cli, test.peer, &signalpb.CallMessage{
+			DestinationDeviceId: target, IceUpdate: []*signalpb.CallMessage_IceUpdate{update},
+		})
+		diagnose(ctx, "call sent ICE candidate error=%s", diagnosticError(err))
+		return err
 	}
-	err = a.sendCallTestSignal(ctx, cli, test.peer, batch)
-	diagnose(ctx, "call test sent ICE count=%d error=%s", len(batch.IceUpdate), diagnosticError(err))
-	if err != nil {
+	if err := sendCandidate(ctx, first); err != nil {
 		return "", err
 	}
+	// Start connecting with the first route. Slow DNS or additional TURN servers
+	// must not hold up an answer, but their routes remain available as fallbacks.
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for {
+			select {
+			case <-gatherCtx.Done():
+				return
+			case candidate := <-updates:
+				if candidate == nil {
+					return
+				}
+				sendCandidate(gatherCtx, candidate)
+			}
+		}
+	}()
+	defer func() {
+		stopGathering()
+		<-finished
+	}()
 	return test.connect(callCtx, ctx, agent, media)
 }
 
@@ -409,7 +440,9 @@ func (test *callTestSession) connect(ctx, setup context.Context, agent *ice.Agen
 		}
 		stopRinging()
 		var err error
-		audio, err = openCallAudio(ctx, options.audioProgram, quality)
+		const effects = micDenoise | micBoost
+		diagnose(ctx, "call audio open microphone_requested=%d", effects)
+		audio, err = openCallAudio(ctx, options.audioProgram, effects, quality)
 		if err != nil {
 			diagnose(ctx, "call audio start failed error=%s", diagnosticError(err))
 			return errors.New("Nie udało się uruchomić mikrofonu i głośnika.")
@@ -530,8 +563,10 @@ func (test *callTestSession) connect(ctx, setup context.Context, agent *ice.Agen
 			}
 		case <-test.controls:
 			if audio != nil {
-				audio.setSpeaker(test.speaker.Load())
-				_ = media.sendControl(test.id, false, test.muted.Load())
+				speaker, muted := test.speaker.Load(), test.muted.Load()
+				diagnose(ctx, "call audio controls speaker=%t muted=%t", speaker, muted)
+				audio.setSpeaker(speaker)
+				_ = media.sendControl(test.id, false, muted)
 			}
 		case now := <-clock.C:
 			if audio != nil {
@@ -596,7 +631,7 @@ func (test *callTestSession) connect(ctx, setup context.Context, agent *ice.Agen
 	}
 }
 
-func gatherCallTestCandidates(ctx context.Context, agent *ice.Agent) ([]ice.Candidate, error) {
+func callCandidates(ctx context.Context, agent *ice.Agent) (<-chan ice.Candidate, error) {
 	updates := make(chan ice.Candidate, 16)
 	if err := agent.OnCandidate(func(candidate ice.Candidate) {
 		select {
@@ -609,21 +644,7 @@ func gatherCallTestCandidates(ctx context.Context, agent *ice.Agent) ([]ice.Cand
 	if err := agent.GatherCandidates(); err != nil {
 		return nil, err
 	}
-	var candidates []ice.Candidate
-	for {
-		select {
-		case <-ctx.Done():
-			return candidates, nil
-		case candidate := <-updates:
-			if candidate == nil || len(candidates) >= 12 {
-				return candidates, nil
-			}
-			if relay, ok := candidate.(*ice.CandidateRelay); ok {
-				diagnose(ctx, "call test TURN allocated transport=%s", relay.RelayProtocol())
-			}
-			candidates = append(candidates, candidate)
-		}
-	}
+	return updates, nil
 }
 
 // RingRTC wraps ConnectionParametersV4 in Offer/Answer field 4 and builds

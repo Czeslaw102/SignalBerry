@@ -253,8 +253,8 @@ func (a *account) refreshGroups(cli *signalmeow.Client) {
 	}
 }
 
-func (a *account) addGroups(ctx context.Context, owner string, contacts map[string]contact) error {
-	rows, err := a.db.QueryContext(ctx, "SELECT peer,title,joined,avatar,seen,admin FROM signalberry_group WHERE owner=?", owner)
+func (a *account) addGroups(ctx context.Context, owner string, contacts map[string]contact, peers ...string) error {
+	rows, err := a.contactRows(ctx, "SELECT peer,title,joined,avatar,seen,admin FROM signalberry_group WHERE owner=?", "peer"+selectedPeers, owner, peers)
 	if err != nil {
 		return err
 	}

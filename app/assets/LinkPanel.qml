@@ -6,6 +6,7 @@ ScrollView {
     property string code
     property string notice
     property bool requesting
+    property alias transferHistory: transferHistoryCheck.checked
     signal linkRequested()
     signal retryRequested()
 
@@ -50,6 +51,19 @@ ScrollView {
             image: qr.image(panel.code, ui.du(46))
             scalingMethod: ScalingMethod.None
             loadEffect: ImageViewLoadEffect.None
+        }
+        CheckBox {
+            id: transferHistoryCheck
+            visible: panel.state === "unlinked" && !panel.requesting
+            horizontalAlignment: HorizontalAlignment.Center
+            topMargin: ui.du(2)
+            text: qsTr("Przenieś historię wiadomości")
+        }
+        Label {
+            visible: transferHistoryCheck.visible && transferHistoryCheck.checked
+            horizontalAlignment: HorizontalAlignment.Fill
+            multiline: true
+            text: qsTr("Po zeskanowaniu kodu wybierz przeniesienie historii w Signal na głównym telefonie.")
         }
         Button {
             visible: panel.state === "unlinked" && !panel.requesting

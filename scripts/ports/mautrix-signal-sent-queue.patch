@@ -1,0 +1,90 @@
+--- a/pkg/signalmeow/sending.go
++++ b/pkg/signalmeow/sending.go
+@@ -162,7 +162,16 @@
+ 	}
+ 
+ 	sessions, err := cli.Store.ACISessionStore.AllSessionsForServiceID(ctx, recipient)
+-	if err == nil && (len(sessions) == 0 || forceResync) {
++	// A linked device can have a cached session for itself but none for
++	// the primary. The local session is filtered out below.
++	needsPrimary := recipient == cli.Store.ACIServiceID() && cli.Store.DeviceID != 1
++	for _, session := range sessions {
++		if session.DeviceID == 1 {
++			needsPrimary = false
++			break
++		}
++	}
++	if err == nil && (len(sessions) == 0 || forceResync || needsPrimary) {
+ 		// No sessions, make one with prekey
+ 		err = cli.FetchAndProcessPreKey(ctx, recipient, -1)
+ 		if err != nil {
+@@ -258,9 +267,15 @@
+ 			return 0, nil, err
+ 		}
+ 	}
+-	cipherMessageType, _ := ciphertextMessage.MessageType()
++	cipherMessageType, err := ciphertextMessage.MessageType()
++	if err != nil {
++		return 0, nil, err
++	}
+ 	envelopeType = ctmTypeToEnvelopeType(cipherMessageType)
+ 	if !sealedSender {
++		if envelopeType == signalpb.Envelope_UNKNOWN {
++			return 0, nil, fmt.Errorf("unsupported identified envelope type %d", cipherMessageType)
++		}
+ 		encryptedPayload, err = ciphertextMessage.Serialize()
+ 		return
+ 	}
+@@ -666,7 +681,9 @@
+ 		}
+ 	}
+ 
+-	cli.sendGroupSyncCopy(ctx, content, messageTimestamp, result, groupID)
++	if len(result.SuccessfullySentTo) > 0 || len(result.FailedToSendTo) == 0 {
++		cli.sendGroupSyncCopy(ctx, content, messageTimestamp, result, groupID)
++	}
+ 
+ 	if len(result.FailedToSendTo) == 0 && len(result.SuccessfullySentTo) == 0 {
+ 		return result, nil // I only sent to myself
+@@ -693,6 +710,9 @@
+ 		syncContent = syncMessageFromGroupEditMessage(content.EditMessage, result.SuccessfullySentTo)
+ 	}
+ 	if syncContent != nil {
++		if queueSentTranscript(ctx, syncContent) {
++			return
++		}
+ 		_, selfSendErr := cli.sendContent(ctx, cli.Store.ACIServiceID(), messageTimestamp, syncContent, 0, true, groupID, nil)
+ 		if selfSendErr != nil {
+ 			zerolog.Ctx(ctx).Err(selfSendErr).Msg("Failed to send sync message to myself")
+@@ -713,6 +733,9 @@
+ 		syncContent = rawContent
+ 	}
+ 	if syncContent != nil {
++		if result.Recipient != cli.Store.ACIServiceID() && queueSentTranscript(ctx, syncContent) {
++			return true
++		}
+ 		_, selfSendErr := cli.sendContent(ctx, cli.Store.ACIServiceID(), messageTS, syncContent, 0, true, nil, nil)
+ 		if selfSendErr != nil {
+ 			zerolog.Ctx(ctx).Err(selfSendErr).Msg("Failed to send sync message to myself")
+@@ -962,6 +985,9 @@
+ 		return false, err
+ 	}
+ 
++	if recipient == cli.Store.ACIServiceID() && cli.Store.DeviceID != 1 && len(messages) == 0 {
++		return false, fmt.Errorf("no other devices available for own-device sync")
++	}
+ 	outgoingMessages := MyMessages{
+ 		Timestamp: messageTimestamp,
+ 		Online:    content.GetTypingMessage() != nil,
+@@ -999,6 +1025,11 @@
+ 		log.Debug().Bytes("response_body", response.GetBody()).Msg("DEBUG: message send response data")
+ 	}
+ 	log.Trace().Msg("Received a response to a message send")
++
++	if response.GetStatus() == http.StatusBadRequest && recipient == cli.Store.ACIServiceID() && content.GetSyncMessage() != nil && cli.GRPC != nil {
++		log.Warn().Int("device_count", len(messages)).Msg("Sync WebSocket rejected; trying authenticated sync RPC")
++		return false, cli.sendOwnDeviceBundle(ctx, outgoingMessages)
++	}
+ 
+ 	retryableStatuses := []uint32{409, 410, 428, 500, 503}
+ 

@@ -15,6 +15,7 @@ CallPage {
         case "chats": return qsTr("Rozmowy")
         case "notifications": return qsTr("Powiadomienia")
         case "storage": return qsTr("Dane i pamięć")
+        case "backup": return qsTr("Kopie zapasowe")
         case "about": return qsTr("O aplikacji")
         default: return qsTr("Ustawienia")
         }
@@ -64,8 +65,17 @@ CallPage {
             }
         }
 
+        ControlDelegate {
+            source: "BackupSettings.qml"
+            visible: page.settingsSection === "backup"
+            delegateActive: visible
+            horizontalAlignment: HorizontalAlignment.Fill
+            layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+            onControlChanged: if (control) control.navigator = page.navigator
+        }
+
         ScrollView {
-            visible: !!page.settingsSection
+            visible: !!page.settingsSection && page.settingsSection !== "backup"
             horizontalAlignment: HorizontalAlignment.Fill
             layoutProperties: StackLayoutProperties { spaceQuota: 1 }
             Container {

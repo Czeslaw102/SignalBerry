@@ -234,3 +234,22 @@ func TestReadPolicyUsesSyncedAccountPreference(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkLargeUnreadRangeKeepsNewerMessagesUnread(t *testing.T) {
+	ctx := context.Background()
+	a := backupAccount(t, t.TempDir())
+	_, err := a.db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<801)
+		INSERT INTO message(id,owner,peer,sender,sent,timeline_at,body)
+		SELECT i,'o','p','p',i,i,'test' FROM n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := a.markVisibleRead(ctx, command{Owner: "o", Peer: "p", Visible: true, Through: 800})
+	if !changed || err != nil {
+		t.Fatalf("mark range: %t %v", changed, err)
+	}
+	var count, latest int
+	if err = a.db.QueryRow("SELECT count(*),max(sent) FROM incoming_read WHERE owner='o'").Scan(&count, &latest); err != nil || count != 800 || latest != 800 {
+		t.Fatalf("read count=%d latest=%d err=%v", count, latest, err)
+	}
+}

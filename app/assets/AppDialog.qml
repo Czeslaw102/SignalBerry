@@ -9,6 +9,7 @@ Dialog {
     property string closeText: qsTr("Zamknij")
     property bool confirmEnabled: true
     property bool confirmOnRight: false
+    property bool highlightConfirm: false
     property bool pageOpen: true
     property alias body: customContent.controls
     property real screenHeight: 0
@@ -87,10 +88,13 @@ Dialog {
                     orientation: dialog.confirmOnRight ? LayoutOrientation.RightToLeft : LayoutOrientation.LeftToRight
                 }
                 Button {
+                    id: confirmButton
                     visible: !!dialog.confirmText
                     layoutProperties: StackLayoutProperties { spaceQuota: 1 }
                     text: dialog.confirmText
                     enabled: dialog.confirmEnabled && !dialog.confirming
+                    appearance: dialog.highlightConfirm && confirmButton.enabled
+                        ? ControlAppearance.Primary : ControlAppearance.Default
                     onClicked: {
                         dialog.confirming = true
                         dialog.confirmed()

@@ -29,7 +29,8 @@ const int appendFlags = O_WRONLY | O_CREAT | O_APPEND | safeOpenFlags;
 const mode_t logMode = 0644;
 const mode_t folderMode = 0755;
 const mode_t privateMode = 0600;
-const char *const logNames[] = {"ui.previous.log", "ui.log", "service.previous.log", "service.log"};
+const char *const logNames[] = {"ui.previous.log", "ui.log", "hub-card.previous.log", "hub-card.log",
+                                "service.previous.log", "service.log"};
 QMutex logLock;
 QByteArray path, previousPath;
 int logFd = -1;
@@ -141,17 +142,17 @@ void qtMessage(QtMsgType type, const char *message) {
         std::fprintf(stderr, "%s\n", message);
 }
 
-bool tryLogFolder(const QDir &folder, mode_t mode) {
+bool tryLogFolder(const QDir &folder, mode_t mode, bool hubCard) {
     const QFileInfo info(folder.absolutePath());
     if (!info.isDir() || info.isSymLink())
         return false;
-    const QByteArray name = QFile::encodeName(folder.filePath("ui.log"));
+    const QByteArray name = QFile::encodeName(folder.filePath(hubCard ? "hub-card.log" : "ui.log"));
     struct stat stat;
     const int fd = openRegularLog(name, appendFlags, stat, mode);
     if (fd < 0)
         return false;
     path = name;
-    previousPath = QFile::encodeName(folder.filePath("ui.previous.log"));
+    previousPath = QFile::encodeName(folder.filePath(hubCard ? "hub-card.previous.log" : "ui.previous.log"));
     fileMode = mode;
     logFd = fd;
     logSize = stat.st_size;
@@ -192,7 +193,8 @@ void previousRun() {
 }
 
 bool copyLog(QTemporaryFile &report, const QString &path, const char *label, mode_t mode, bool &copied) {
-    const QByteArray data = logTail(QFile::encodeName(path), maxLogSize + 4096, mode);
+    const int limit = QByteArray(label).startsWith("service.") ? 1024 * 1024 : maxLogSize;
+    const QByteArray data = logTail(QFile::encodeName(path), limit + 4096, mode);
     if (data.isEmpty())
         return true;
     const QByteArray heading = QByteArray("=== ") + label + " ===\n";
@@ -202,7 +204,7 @@ bool copyLog(QTemporaryFile &report, const QString &path, const char *label, mod
 }
 }
 
-void Diagnostics::start() {
+void Diagnostics::start(bool hubCard) {
     bool shared;
     {
         QMutexLocker guard(&logLock);
@@ -213,7 +215,7 @@ void Diagnostics::start() {
             config.num_buffers = 1;
             config.buffer_set_name = "signalberry";
             config.verbosity_level = SLOG2_INFO;
-            config.buffer_config[0].buffer_name = "ui";
+            config.buffer_config[0].buffer_name = hubCard ? "hub-card" : "ui";
             config.buffer_config[0].num_pages = 4;
             toSlog = slog2_register(&config, &systemLog, 0) == 0;
         }
@@ -221,11 +223,11 @@ void Diagnostics::start() {
         downloads.mkdir("SignalBerry");
         const QDir folder(downloads.filePath("SignalBerry"));
         repairPermissions(folder);
-        shared = tryLogFolder(folder, logMode);
+        shared = tryLogFolder(folder, logMode, hubCard);
         if (!shared) {
             const QString fallback = privateDir().absolutePath();
             ::mkdir(QFile::encodeName(fallback).constData(), 0700);
-            tryLogFolder(privateDir(), privateMode);
+            tryLogFolder(privateDir(), privateMode, hubCard);
         }
         lastWarningAt.invalidate();
         if (logFd >= 0)
@@ -261,7 +263,9 @@ QString Diagnostics::exportLogs() {
     const QFileInfo fallbackInfo(fallback.absolutePath());
     if (fallbackInfo.isDir() && !fallbackInfo.isSymLink()) {
         if (!copyLog(report, fallback.filePath("ui.previous.log"), "ui.private.previous.log", privateMode, copied) ||
-            !copyLog(report, fallback.filePath("ui.log"), "ui.private.log", privateMode, copied))
+            !copyLog(report, fallback.filePath("ui.log"), "ui.private.log", privateMode, copied) ||
+            !copyLog(report, fallback.filePath("hub-card.previous.log"), "hub-card.private.previous.log", privateMode, copied) ||
+            !copyLog(report, fallback.filePath("hub-card.log"), "hub-card.private.log", privateMode, copied))
             return QString();
     }
     const QDir serviceFallback(QDir::homePath() + "/signalberry/diagnostics");

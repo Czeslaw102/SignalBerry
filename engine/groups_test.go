@@ -253,3 +253,27 @@ func TestGroupMessageInfoKeepsRecipientSnapshotAndFiltersOtherReceipts(t *testin
 		t.Fatalf("snapshotted receipts = %+v, %v", recent, err)
 	}
 }
+
+func TestGroupsInCommonFiltersBothMembershipsAndAccount(t *testing.T) {
+	a := backupAccount(t, t.TempDir())
+	owner, member, unrelated := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	add := func(account, peer, title, joined, rosterMember string) {
+		t.Helper()
+		backupExec(t, a.db, "INSERT INTO signalberry_group(owner,peer,title,joined,seen) VALUES(?,?,?,?,0)", account, peer, title, joined)
+		backupExec(t, a.db, "INSERT INTO signalberry_group_member VALUES(?,?,?)", account, peer, rosterMember)
+	}
+	add(owner, "g1", "Zoo", "member", member)
+	add(owner, "g2", "alpha", "member", member)
+	add(owner, "g3", "Old", "left", member)
+	add(owner, "g4", "Invitation", "invited", member)
+	add(owner, "g5", "Other members", "member", unrelated)
+	add(unrelated, "g6", "Other account", "member", member)
+	groups, err := a.groupsInCommon(context.Background(), owner, member)
+	if err != nil || len(groups) != 2 || groups[0].Peer != "g2" || groups[1].Peer != "g1" || !groups[0].Group {
+		t.Fatalf("shared memberships = %+v, %v", groups, err)
+	}
+	none, err := a.groupsInCommon(context.Background(), owner, uuid.NewString())
+	if err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("unrelated contact = %+v, %v", none, err)
+	}
+}

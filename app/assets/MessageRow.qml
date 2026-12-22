@@ -20,8 +20,10 @@ Container {
     property bool pinned: !!chat && !!chat.pinFor(entry.message)
     property variant videoImage: videoPoster && appBridge ? appBridge.preview(videoPoster, 480, false) : null
     property variant thumb: photoPath && appBridge ? appBridge.preview(photoPath, 480, false) : null
-    property bool photoPreview: !!entry.photo && !entry.video
-    property bool mediaPreview: photoPreview || !!entry.video
+    property bool fileUnavailable: !!entry.unavailable || (!!chat && chat.mediaUnavailable(entry))
+    property bool voicePreview: !!entry.voice && !fileUnavailable
+    property bool photoPreview: !!entry.photo && !entry.video && !fileUnavailable
+    property bool mediaPreview: photoPreview || (!!entry.video && !fileUnavailable)
     property string clockText: entry.timeAt ? Format.clock(entry.timeAt, row.appearance && row.appearance.twelveHourClock) : ""
     property string footerText: entry.edited ? qsTr("Edytowano · %1").arg(clockText) : clockText
     // HyperBerry reserves room for the time and ticks at the end of the body label.
@@ -31,20 +33,67 @@ Container {
          + (pinned ? 2.8 : 0)) / (3.1 * 1.05 * textScale / 100)) : 0
     property string menuEntryKey
     property bool menuShortcuts: !!menuEntryKey && menuEntryKey === entry.key
-    // Scope the keyboard shortcuts to the message whose context menu is open.
+    // Cascades can still report Hidden while it is populating the menu.
+    // Keep shortcuts registered for the same row until the menu is depopulated.
     contextMenuHandler: ContextMenuHandler {
-        id: messageMenu
         onPopulating: row.menuEntryKey = row.entry.message ? row.entry.key : ""
-        onVisualStateChanged: if (messageMenu.visualState === ContextMenuVisualState.Hidden)
-            row.menuEntryKey = ""
         onDepopulated: row.menuEntryKey = ""
+    }
+
+    attachedObjects: ComponentDefinition {
+        id: messageStamp
+        Container {
+            horizontalAlignment: HorizontalAlignment.Right
+            verticalAlignment: VerticalAlignment.Bottom
+            topPadding: row.entry.body || row.voicePreview ? 0 : ui.du(0.25)
+            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+            ImageView {
+                visible: row.pinned
+                verticalAlignment: VerticalAlignment.Center
+                preferredWidth: ui.du(2.4)
+                preferredHeight: ui.du(2.4)
+                rightMargin: ui.du(0.4)
+                scalingMethod: ScalingMethod.AspectFit
+                imageSource: "asset:///images/pin_action.png"
+                filterColor: Color.create(row.colors ? row.colors.tick : "#BCCDE2")
+            }
+            Label {
+                verticalAlignment: VerticalAlignment.Center
+                text: row.footerText
+                topMargin: 0
+                bottomMargin: 0
+                textStyle.fontSize: FontSize.PercentageValue
+                textStyle.fontSizeValue: 0.75 * row.textScale
+                textStyle.color: Color.create(row.colors ? row.colors.tick : "#BCCDE2")
+            }
+            ImageView {
+                visible: !!row.entry.pending
+                verticalAlignment: VerticalAlignment.Center
+                preferredWidth: ui.du(2.4)
+                preferredHeight: ui.du(2.4)
+                leftMargin: ui.du(0.4)
+                image: visible && row.appBridge ? row.appBridge.sendingIcon() : null
+                filterColor: Color.create(row.colors ? row.colors.tick : "#BCCDE2")
+                scalingMethod: ScalingMethod.AspectFit
+                loadEffect: ImageViewLoadEffect.None
+                accessibility.name: qsTr("Wysyłanie wiadomości")
+            }
+            DeliveryTicks {
+                colors: row.colors
+                leftMargin: ui.du(0.4)
+                stage: row.entry.delivery || 0
+                showReadReceipts: !!row.chat && row.chat.showReadReceipts
+            }
+        }
     }
 
     contextActions: [
         ActionSet {
             title: qsTr("Wiadomość")
             ActionItem {
+                id: infoAction
                 title: qsTr("Informacje")
+                shortcuts: Shortcut { key: "i"; enabled: row.menuShortcuts && infoAction.enabled }
                 imageSource: "asset:///images/help_action.png"
                 enabled: !!row.chat && row.entry.message > 0
                 onTriggered: row.chat.showMessageInfo(row.entry)
@@ -259,7 +308,7 @@ Container {
                         }
                         Container {
                             id: videoTile
-                            visible: !!row.entry.video
+                            visible: !!row.entry.video && !row.fileUnavailable
                             horizontalAlignment: HorizontalAlignment.Left
                             property real ratio: row.entry.ratio > 0 ? row.entry.ratio : 9 / 16
                             preferredWidth: Math.min(ui.du(47), row.bubbleWidth, ui.du(40) / ratio)
@@ -295,7 +344,8 @@ Container {
                             }
                         }
                         Container {
-                            visible: (!!row.entry.file || !!row.entry.queuedFile) && !row.mediaPreview
+                            visible: (!!row.entry.file || !!row.entry.queuedFile) && !row.mediaPreview &&
+                                (!row.entry.voice || row.fileUnavailable)
                             horizontalAlignment: HorizontalAlignment.Fill
                             layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
                             ImageView {
@@ -323,7 +373,7 @@ Container {
                                 }
                                 Label {
                                     visible: !row.entry.queuedFile
-                                    text: qsTr("Zapisz załącznik")
+                                    text: row.fileUnavailable ? qsTr("Plik niedostępny") : qsTr("Zapisz załącznik")
                                     topMargin: 0
                                     bottomMargin: 0
                                     textStyle.fontSize: FontSize.PercentageValue
@@ -332,9 +382,24 @@ Container {
                                 }
                             }
                         }
+                        ControlDelegate {
+                            delegateActive: row.voicePreview
+                            sourceComponent: ComponentDefinition {
+                                VoiceBubble {
+                                    chat: row.chat
+                                    item: row.entry
+                                    colors: row.colors || appSettings.colors
+                                    appBridge: row.appBridge
+                                    textScale: row.textScale
+                                    showStamp: !!row.clockText
+                                    stamp: messageStamp
+                                    preferredWidth: Math.max(1, Math.min(ui.du(52), row.bubbleWidth - 2 * row.cardInset))
+                                }
+                            }
+                        }
                         Container {
                             horizontalAlignment: HorizontalAlignment.Fill
-                            visible: !!row.entry.body || !!row.clockText
+                            visible: !!row.entry.body || (!!row.clockText && !row.voicePreview)
                             layout: DockLayout {}
                             Label {
                                 visible: !!row.entry.body
@@ -370,49 +435,11 @@ Container {
                                 rightMargin: 0
                                 textStyle.color: Color.create(row.colors ? row.colors.text : "#F4F7FD")
                             }
-                            Container {
-                                visible: !!row.clockText
+                            ControlDelegate {
+                                delegateActive: !!row.clockText && !row.voicePreview
                                 horizontalAlignment: HorizontalAlignment.Right
                                 verticalAlignment: VerticalAlignment.Bottom
-                                topPadding: row.entry.body ? 0 : ui.du(0.25)
-                                layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
-                                ImageView {
-                                    visible: row.pinned
-                                    verticalAlignment: VerticalAlignment.Center
-                                    preferredWidth: ui.du(2.4)
-                                    preferredHeight: ui.du(2.4)
-                                    rightMargin: ui.du(0.4)
-                                    scalingMethod: ScalingMethod.AspectFit
-                                    imageSource: "asset:///images/pin_action.png"
-                                    filterColor: Color.create(row.colors ? row.colors.tick : "#BCCDE2")
-                                }
-                                Label {
-                                    verticalAlignment: VerticalAlignment.Center
-                                    text: row.footerText
-                                    topMargin: 0
-                                    bottomMargin: 0
-                                    textStyle.fontSize: FontSize.PercentageValue
-                                    textStyle.fontSizeValue: 0.75 * row.textScale
-                                    textStyle.color: Color.create(row.colors ? row.colors.tick : "#BCCDE2")
-                                }
-                                ImageView {
-                                    visible: !!row.entry.pending
-                                    verticalAlignment: VerticalAlignment.Center
-                                    preferredWidth: ui.du(2.4)
-                                    preferredHeight: ui.du(2.4)
-                                    leftMargin: ui.du(0.4)
-                                    image: visible && row.appBridge ? row.appBridge.sendingIcon() : null
-                                    filterColor: Color.create(row.colors ? row.colors.tick : "#BCCDE2")
-                                    scalingMethod: ScalingMethod.AspectFit
-                                    loadEffect: ImageViewLoadEffect.None
-                                    accessibility.name: qsTr("Wysyłanie wiadomości")
-                                }
-                                DeliveryTicks {
-                                    colors: row.colors
-                                    leftMargin: ui.du(0.4)
-                                    stage: row.entry.delivery || 0
-                                    showReadReceipts: !!row.chat && row.chat.showReadReceipts
-                                }
+                                sourceComponent: messageStamp
                             }
                         }
                         Label {

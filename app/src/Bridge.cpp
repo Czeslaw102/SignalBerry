@@ -7,6 +7,7 @@
 #include <bb/system/InvokeReplyError>
 #include <bb/system/InvokeTargetReply>
 #include <bb/cascades/Application>
+#include <bb/cascades/Window>
 #include <bb/system/Clipboard>
 #include <QDateTime>
 #include <QDir>
@@ -14,23 +15,34 @@
 #include <QFileInfo>
 #include <QImageReader>
 #include <QLocalSocket>
+#include <QPainter>
 #include <QRegExp>
+#include <QTemporaryFile>
 #include <QTimer>
 
 using namespace bb::system;
 
 namespace {
+const int backupConnectTimeout = 15000;
+const int backupReconnectInterval = 450;
+
+bool backupRequest(const QString &op) {
+    return op == "createBackup" || op == "restoreBackup" ||
+        op == "importSignalBackup" || op == "exportSignalBackup";
+}
+
 bool traceRequest(const QString &op) {
-    return op == "history" || op == "messageInfo" || op == "contacts" || op == "send" || op == "forward" ||
-        op == "photo" || op == "video" || op == "videoPoster" || op == "avatar" ||
+    return op == "answerCall" || op == "endCall" || op == "openHubChat" || op == "history" || op == "messageInfo" || op == "contacts" || op == "send" || op == "forward" ||
+        op == "photo" || op == "video" || op == "voice" || op == "videoPoster" || op == "avatar" ||
         op == "download" || op == "link" || op == "edit" || op == "deleteLocal" ||
-        op == "deleteAll" || op == "read";
+        op == "deleteAll" || op == "read" || backupRequest(op);
 }
 }
 
 Bridge::Bridge(const QString &language, QObject *parent)
-    : QObject(parent), m_language(language), m_youtubeQueryPending(false), m_webQueryPending(false), workerTried(false),
-      foreground(true), ipcFailureLogged(false), backendPid(0),
+    : QObject(parent), m_language(language), cardMode(invoker.startupMode() == ApplicationStartupMode::InvokeCard),
+      cardShown(false), m_youtubeQueryPending(false), m_webQueryPending(false), workerTried(false),
+      foreground(!cardMode), ipcFailureLogged(false), backendPid(0),
       activeRequests(0), videoWindowCounter(0), counter(0), lastHeartbeat(0),
       drafts(QDir::homePath() + "/signalberry-drafts.ini") {
     // Qt 4 leaves default-constructed QElapsedTimers uninitialized.
@@ -52,6 +64,9 @@ Bridge::Bridge(const QString &language, QObject *parent)
     connect(app, SIGNAL(awake()), this, SLOT(appAwake()));
     connect(&invoker, SIGNAL(invoked(const bb::system::InvokeRequest &)),
             this, SLOT(invoked(const bb::system::InvokeRequest &)));
+    if (cardMode)
+        connect(&invoker, SIGNAL(cardPooled(const bb::system::CardDoneMessage &)),
+                this, SLOT(cardPooled(const bb::system::CardDoneMessage &)));
     worker.setProcessChannelMode(QProcess::MergedChannels);
     connect(&worker, SIGNAL(finished(int,QProcess::ExitStatus)),
             this, SLOT(workerFinished(int,QProcess::ExitStatus)));
@@ -109,8 +124,10 @@ void Bridge::heartbeat() {
 }
 
 void Bridge::appShown() {
+    if (cardMode && !cardShown) return;
     if (!foreground) {
         foreground = true;
+        drafts.sync();
         Diagnostics::event("ui foreground");
         heartbeat();
         emit foregroundChanged();
@@ -134,9 +151,16 @@ void Bridge::appAwake() {
 void Bridge::invoked(const InvokeRequest &request) {
     if (request.action() != "bb.action.OPEN" && request.action() != "bb.action.VIEW")
         return;
-    if ((!request.target().isEmpty() && request.target() != "org.signalberry.client.chat") ||
-        (!request.mimeType().isEmpty() && request.mimeType() != "application/vnd.signalberry.chat"))
+    const QString target = cardMode ? "org.signalberry.client.card" : "org.signalberry.client.chat";
+    if ((!request.target().isEmpty() && request.target() != target) ||
+        (!request.mimeType().isEmpty() && request.mimeType() != "application/vnd.signalberry.chat" &&
+         request.mimeType() != "application/vnd.signalberry.call"))
         return;
+    if (cardMode) {
+        cardShown = true;
+        drafts.sync();
+        appShown();
+    }
     const QUrl url = request.uri();
     const QString uuid("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     if (url.scheme() == "signalberry" && url.host() == "chat") {
@@ -164,7 +188,10 @@ void Bridge::invoked(const InvokeRequest &request) {
             const QString peer = callItem.cap(2).isEmpty() ? callItem.cap(3).toLower() : "PNI:" + callItem.cap(3).toLower();
             const QString token = callItem.cap(5);
             if (callItem.cap(4).isEmpty()) {
-                emit callNotificationOpened(owner, peer, token);
+                if (cardMode) openFromHub(owner, peer, token);
+                else emit callNotificationOpened(owner, peer, token);
+            } else if (cardMode) {
+                emit hubMissedCallOpened(owner, peer, token);
             } else {
                 QVariantMap call;
                 call.insert("owner", owner);
@@ -180,6 +207,45 @@ void Bridge::invoked(const InvokeRequest &request) {
             emit notificationOpened(item.cap(1).toLower(), peer);
         }
     }
+}
+
+void Bridge::cardPooled(const CardDoneMessage &) {
+    cardShown = false;
+    appHidden();
+    emit hubCardPooled();
+}
+
+void Bridge::closeHubCard() {
+    if (!cardMode) return;
+    CardDoneMessage message;
+    message.setReason("Done");
+    invoker.sendCardDone(message);
+}
+
+void Bridge::openFromHub(const QString &owner, const QString &peer, const QString &token) {
+    if (!cardMode) return;
+    QUrl uri("signalberry://chat/" + owner + "/" + peer);
+    if (!token.isEmpty()) uri.addQueryItem("call", token);
+    InvokeRequest request;
+    request.setTarget("org.signalberry.client.chat");
+    request.setAction("bb.action.OPEN");
+    request.setMimeType("application/vnd.signalberry.chat");
+    request.setUri(uri);
+    InvokeTargetReply *reply = invoker.invoke(request);
+    if (!reply) {
+        emit hubOpenError();
+        return;
+    }
+    reply->setParent(this);
+    connect(reply, SIGNAL(finished()), this, SLOT(hubOpenFinished()));
+}
+
+void Bridge::hubOpenFinished() {
+    InvokeTargetReply *reply = qobject_cast<InvokeTargetReply *>(sender());
+    if (!reply) return;
+    if (reply->error() == InvokeReplyError::None) closeHubCard();
+    else emit hubOpenError();
+    reply->deleteLater();
 }
 
 void Bridge::copyText(const QString &text) {
@@ -204,8 +270,11 @@ QString Bridge::draftText(const QString &owner, const QString &peer) const {
 }
 
 void Bridge::saveDraft(const QString &owner, const QString &peer, const QString &text) {
-    if (drafts.save(owner, peer, text) && !draftTimer.isActive())
+    if (!drafts.save(owner, peer, text))
+        return;
+    if (!draftTimer.isActive())
         draftTimer.start();
+    emit draftChanged(owner, peer);
 }
 
 void Bridge::flushDrafts() {
@@ -215,6 +284,56 @@ void Bridge::flushDrafts() {
 
 bool Bridge::hasFile(const QString &path) const {
     return QFileInfo(path).isFile();
+}
+
+QString Bridge::voiceRecordingPath() const {
+    const QDir dir(QDir::homePath() + "/signalberry/voice-recordings");
+    if (!dir.mkpath(".")) return QString();
+    const QDateTime expiry = QDateTime::currentDateTime().addDays(-1);
+    foreach (const QFileInfo &file, dir.entryInfoList(QStringList() << "note-*.wav", QDir::Files)) {
+        if (file.lastModified() < expiry) QFile::remove(file.absoluteFilePath());
+    }
+    // Reserve a unique name and let the native recorder create the WAV.
+    QTemporaryFile file(dir.filePath("note-XXXXXX.wav"));
+    return file.open() ? file.fileName() : QString();
+}
+
+void Bridge::discardVoiceRecording(const QString &path) const {
+    const QFileInfo file(path);
+    if (file.absolutePath() == QDir::homePath() + "/signalberry/voice-recordings" &&
+        file.fileName().startsWith("note-") && file.fileName().endsWith(".wav"))
+        QFile::remove(path);
+}
+
+void Bridge::keepVoiceRecorderAwake(bool recording) const {
+    bb::cascades::Application *app = bb::cascades::Application::instance();
+    if (app && app->mainWindow())
+        app->mainWindow()->setScreenIdleMode(recording ? bb::cascades::ScreenIdleMode::KeepAwake
+                                                     : bb::cascades::ScreenIdleMode::Normal);
+}
+
+// The rounded bars follow HyperBerry's Waveform.cpp (GPL-3.0).
+QVariant Bridge::voiceWaveform(const QString &encoded, int played, const QString &quiet, const QString &accent) const {
+    const QByteArray samples = encoded.size() <= 136 ? QByteArray::fromBase64(encoded.toLatin1()) : QByteArray();
+    const int bars = 32, step = 12, height = 45;
+    QImage image((bars - 1) * step + step / 2, height, QImage::Format_ARGB32_Premultiplied);
+    image.fill(0);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    const QColor colors[] = { QColor(quiet), QColor(accent) };
+    for (int i = 0; i < bars; ++i) {
+        const int start = i * samples.size() / bars;
+        const int end = qMin(samples.size(), qMax(start + 1, (i + 1) * samples.size() / bars));
+        int peak = 0;
+        for (int j = start; j < end; ++j)
+            peak = qMax(peak, int(static_cast<unsigned char>(samples.at(j))));
+        const int h = qMax(6, peak * height / 255);
+        painter.setBrush(colors[i < played]);
+        painter.drawRoundedRect(QRectF(i * step, (height - h) / 2.0, step / 2, h), 2, 2);
+    }
+    painter.end();
+    return cascadesImage(image);
 }
 
 QVariant Bridge::preview(const QString &path, int limit, bool square) const {
@@ -287,10 +406,11 @@ bool Bridge::cancelVideo(const QString &id) {
     return false;
 }
 
-void Bridge::cancelCallTest(const QString &id) {
+void Bridge::cancelOpenRequest(const QString &id) {
     const QList<QLocalSocket*> sockets = findChildren<QLocalSocket*>();
     foreach (QLocalSocket *socket, sockets) {
-        if (socket->property("id").toString() == id && socket->property("op").toString() == "startCallTest" &&
+        const QString operation = socket->property("op").toString();
+        if (socket->property("id").toString() == id && (operation == "startCallTest" || operation == "voice" || backupRequest(operation)) &&
                 !socket->property("done").toBool()) {
             finish(socket, QVariant(), QString());
             socket->abort();
@@ -332,6 +452,7 @@ QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 
     if (args.contains("attachment")) args["attachment"] = args["attachment"].toLongLong();
     if (args.contains("message")) args["message"] = args["message"].toLongLong();
     if (args.contains("through")) args["through"] = args["through"].toLongLong();
+    if (args.contains("cursor")) args["cursor"] = args["cursor"].toLongLong();
     if (args.contains("floor")) args["floor"] = args["floor"].toLongLong();
     if (args.contains("around")) args["around"] = args["around"].toLongLong();
     if (args.contains("read")) {
@@ -349,8 +470,19 @@ QString Bridge::queueRequest(const QString &operation, QVariantMap args, qint64 
     connect(timeout, SIGNAL(timeout()), this, SLOT(timedOut()));
     const bool transferring = (operation == "send" && !args.value("path").toString().isEmpty()) ||
         operation == "forward" || operation == "download" || (operation == "video" && !args.value("automatic").toBool());
-    if (operation != "startCallTest")
-        timeout->start(transferring ? 920000 : operation == "status" ? 5000 : 190000);
+    const bool voiceRequest = operation == "voice" || (operation == "send" && args.value("voice").toBool());
+    if (backupRequest(operation)) {
+        timeout->setObjectName("backupConnectTimeout");
+        timeout->start(backupConnectTimeout);
+        QTimer *retry = new QTimer(s);
+        retry->setObjectName("backupReconnect");
+        retry->setSingleShot(true);
+        retry->setInterval(backupReconnectInterval);
+        connect(retry, SIGNAL(timeout()), this, SLOT(reconnectBackup()));
+    } else if (operation != "startCallTest" && !voiceRequest) {
+        const bool readingChat = operation == "contacts" || operation == "history";
+        timeout->start(transferring ? 920000 : (operation == "status" || operation == "openHubChat") ? 5000 : readingChat ? 30000 : 190000);
+    }
     // Some Qt 4 socket errors arrive inside connectToServer. Queue the connection so the
     // page has the request id before it can receive a reply.
     QMetaObject::invokeMethod(this, "openSocket", Qt::QueuedConnection, Q_ARG(QObject*, s));
@@ -362,13 +494,43 @@ void Bridge::openSocket(QObject *obj) {
     if (!s->property("done").toBool()) s->connectToServer(QDir::homePath() + "/signalberry/ipc");
 }
 
+void Bridge::reconnectBackup() {
+    QLocalSocket *s = qobject_cast<QLocalSocket*>(sender()->parent());
+    if (s && !s->property("done").toBool() && !s->property("backupSent").toBool() &&
+            s->state() == QLocalSocket::UnconnectedState)
+        openSocket(s);
+}
+
 void Bridge::connected() {
     QLocalSocket *s = qobject_cast<QLocalSocket*>(sender());
     bb::data::JsonDataAccess json;
     QByteArray buffer;
+    const QString operation = s->property("op").toString();
+    if (backupRequest(operation)) {
+        if (s->property("done").toBool() || s->property("backupSent").toBool()) return;
+        s->findChild<QTimer*>("backupConnectTimeout")->stop();
+        s->findChild<QTimer*>("backupReconnect")->stop();
+        s->setProperty("backupSent", true);
+    }
+    if (operation == "watchTimeline") s->findChild<QTimer*>()->stop();
     json.saveToBuffer(s->property("args"), &buffer);
+    if (backupRequest(operation)) {
+        s->setProperty("args", QVariant());
+        if (json.hasError() || buffer.isEmpty()) {
+            reportIPCFailure(s, "encode_failed");
+            finish(s, QVariant(), tr("Nie udało się wysłać polecenia kopii zapasowej."));
+            return;
+        }
+    }
     buffer.append('\n');
-    s->write(buffer);
+    const qint64 accepted = s->write(buffer);
+    if (!backupRequest(operation) || s->property("done").toBool()) return;
+    if (accepted != buffer.size()) {
+        reportIPCFailure(s, "backup_write_failed");
+        finish(s, QVariant(), tr("Nie udało się wysłać polecenia kopii zapasowej."));
+        return;
+    }
+    Diagnostics::event(QString("ui backup request submitted op=%1").arg(operation));
 }
 
 void Bridge::received() {
@@ -376,6 +538,11 @@ void Bridge::received() {
     while (!s->property("done").toBool() && s->canReadLine()) {
         bb::data::JsonDataAccess json;
         const QVariantMap res = json.loadFromBuffer(s->readLine()).toMap();
+        if (s->property("op").toString() == "watchTimeline" && res.value("changed").toBool()) {
+            if (foreground) emit timelineChanged(res.value("epoch").toString(),
+                res.value("revision").toLongLong(), res.value("peer").toString());
+            continue;
+        }
         if (!json.hasError() && res.contains("progress")) {
             const QVariantMap progress = res.value("progress").toMap();
             const QString stage = progress.value("stage").toString();
@@ -391,8 +558,10 @@ void Bridge::received() {
         }
         const QVariant data = res.value("data");
         QString error = json.hasError() ? tr("Błąd odpowiedzi usługi.") : res.value("error").toString();
-        if (s->property("op") == "status" && error.isEmpty()) {
-            const QVariantMap status = data.toMap();
+        const QString op = s->property("op").toString();
+        if ((op == "status" || op == "openHubChat") && error.isEmpty()) {
+            const QVariantMap status = op == "openHubChat"
+                ? data.toMap().value("session").toMap() : data.toMap();
             const QString state = status.value("state").toString();
             if (state.isEmpty()) {
                 error = tr("Usługa SignalBerry zwróciła niepełny stan.");
@@ -405,6 +574,12 @@ void Bridge::received() {
                     Diagnostics::event(QString("local service state=%1 backend_pid=%2").arg(knownState).arg(backendPid));
                     lastBackendState = state;
                     ipcFailureLogged = false;
+                }
+                if (timelineWatch.isEmpty() && !status.value("timelineEpoch").toString().isEmpty() && !status.value("owner").toString().isEmpty()) {
+                    QVariantMap watch;
+                    watch["epoch"] = status.value("timelineEpoch");
+                    watch["cursor"] = status.value("revision");
+                    timelineWatch = request("watchTimeline", watch);
                 }
                 launchWindow.invalidate();
                 launchFailure.clear();
@@ -435,6 +610,7 @@ void Bridge::finish(QObject *obj, const QVariant &data, const QString &error) {
         drafts.clearSent(owner, peer, obj->property("draftText").toString(),
                          obj->property("draftRevision").toULongLong())) {
         flushDrafts();
+        emit draftChanged(owner, peer);
         emit draftSent(owner, peer);
     }
     QVariant reply = data;
@@ -443,7 +619,8 @@ void Bridge::finish(QObject *obj, const QVariant &data, const QString &error) {
         cancelled["cancelled"] = true;
         reply = cancelled;
     }
-    emit result(id, op, reply, error);
+    if (op == "watchTimeline") timelineWatch.clear();
+    else emit result(id, op, reply, error);
     obj->deleteLater();
 }
 
@@ -451,16 +628,39 @@ void Bridge::ended() {
     QLocalSocket *s = qobject_cast<QLocalSocket*>(sender());
     if (s->canReadLine()) received();
     if (s->property("done").toBool()) return;
+    const QString op = s->property("op").toString();
+    if (backupRequest(op)) {
+        const bool submitted = s->property("backupSent").toBool();
+        if (!submitted) {
+            QTimer *retry = s->findChild<QTimer*>("backupReconnect");
+            if (!retry->isActive()) {
+                reportIPCFailure(s, QString("connect_error_%1").arg(int(s->error())));
+                launch();
+                retry->start();
+            }
+        } else {
+            reportIPCFailure(s, QString("backup_connection_lost_%1").arg(int(s->error())));
+            finish(s, QVariant(), tr("Utracono połączenie z usługą SignalBerry podczas operacji na kopii."));
+        }
+        return;
+    }
     reportIPCFailure(s, QString("socket_error_%1").arg(int(s->error())));
-    if (s->property("op") == "status") launch();
+    if (op == "status" || op == "openHubChat") launch();
     finish(s, QVariant(), unavailable());
 }
 
 void Bridge::timedOut() {
-    QObject *socket = sender()->parent();
+    QLocalSocket *socket = qobject_cast<QLocalSocket*>(sender()->parent());
     if (socket->property("done").toBool()) return;
-    reportIPCFailure(socket, "timeout");
-    if (socket->property("op") == "status") launch();
+    const QString op = socket->property("op").toString();
+    if (backupRequest(op)) {
+        reportIPCFailure(socket, "backup_connect_timeout");
+        finish(socket, QVariant(), tr("Nie udało się połączyć z usługą SignalBerry, aby uruchomić operację na kopii."));
+        return;
+    }
+    const bool connected = socket->state() == QLocalSocket::ConnectedState;
+    reportIPCFailure(socket, connected ? "reply_timeout" : "connect_timeout");
+    if ((op == "status" && !connected) || op == "openHubChat") launch();
     finish(socket, QVariant(), tr("Usługa SignalBerry nie odpowiedziała na żądanie."));
 }
 

@@ -65,7 +65,7 @@ func (a *account) forward(ctx context.Context, cli *signalmeow.Client, r command
 }
 
 func (a *account) forwardAttachment(ctx context.Context, cli *signalmeow.Client, r command, uploadLimit int64) (*signalpb.AttachmentPointer, error) {
-	_, p, _, err := a.attachment(ctx, r.Owner, r)
+	message, p, _, err := a.attachment(ctx, r.Owner, r)
 	if err != nil {
 		return nil, err
 	}
@@ -76,13 +76,17 @@ func (a *account) forwardAttachment(ctx context.Context, cli *signalmeow.Client,
 	if size > uploadLimit {
 		return nil, attachmentSizeError(uploadLimit)
 	}
+	if restored := openBackupMedia(restoredAttachmentPath(a.dir, message, r.Attachment, p), size); restored != nil {
+		defer restored.Close()
+		return a.uploadMedia(ctx, snapshotAttachmentConnection(cli), restored, size, uploadLimit, p, nil)
+	}
 	f, err := os.CreateTemp(a.dir, "forward-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if _, err = signalmeow.DownloadAttachmentWithPointer(ctx, p, nil, f); err != nil {
+	if _, err = a.downloadStoredAttachment(ctx, p, f); err != nil {
 		return nil, err
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {

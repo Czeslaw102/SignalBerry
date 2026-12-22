@@ -55,7 +55,8 @@ PKG_CONFIG_LIBDIR="$encoder_prefix/lib/pkgconfig" PKG_CONFIG_PATH= \
     --disable-doc --disable-debug --disable-everything --disable-programs --disable-avfilter \
     --disable-avdevice --disable-postproc --disable-shared --enable-static \
     --enable-avformat --enable-swscale --enable-swresample --enable-protocol=file --enable-libopenh264 \
-    --enable-encoder=libopenh264,mpeg4,aac --enable-muxer=mp4 --enable-demuxer=mov,matroska,avi,mpegts \
+    --enable-encoder=libopenh264,mpeg4,aac,pcm_s16le --enable-muxer=mp4,adts,wav \
+    --enable-demuxer=mov,matroska,avi,mpegts,wav,aac,mp3,ogg,amr --enable-parser=aac,mpegaudio,opus \
     --enable-decoder=h264,hevc,mpeg4,vp8,vp9,mjpeg,mpeg2video,aac,mp3,opus,vorbis,amrnb,amrwb,ac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_f32le,pcm_f32be
 
 # Match swscale.c's include order, which exposed the SDK's leaked pack(8).

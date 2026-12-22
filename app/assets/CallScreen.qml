@@ -14,6 +14,7 @@ Sheet {
     property bool muted: false
     property bool speaker: false
     property bool answering: false
+    property bool phoneKeysEnabled: false
     property string durationText: "0:00"
     property real widthPx: 720
     property real heightPx: 720
@@ -38,15 +39,26 @@ Sheet {
     }
 
     function reply() {
-        if (answering || !ringing || checkingAlert) return
-        answering = true
+        if (answering || !ringing) return
         answered()
     }
 
-    onStageChanged: if (stage === "incomingRinging") answering = false
+    onStageChanged: if (stage === "active" || stage === "incomingRinging") answering = false
 
     Page {
         actionBarVisibility: ChromeVisibility.Hidden
+        shortcuts: [
+            DeviceShortcut {
+                type: DeviceShortcuts.SendTap
+                enabled: screen.phoneKeysEnabled && screen.ringing && !screen.answering
+                onTriggered: screen.reply()
+            },
+            DeviceShortcut {
+                type: DeviceShortcuts.EndTap
+                enabled: screen.phoneKeysEnabled
+                onTriggered: screen.hangup()
+            }
+        ]
         Container {
             horizontalAlignment: HorizontalAlignment.Fill
             verticalAlignment: VerticalAlignment.Fill
@@ -115,9 +127,9 @@ Sheet {
                         positionY: screen.px(screen.ringing ? 360 : 372) + screen.shift
                     }
                     preferredWidth: screen.px(screen.live ? 420 : 650)
-                    text: screen.checkingAlert && screen.stage !== "incomingRinging" && !screen.live ? qsTr("Łączenie…")
+                    text: screen.live ? qsTr("Połączono") : screen.answering ? qsTr("Łączenie…") : screen.checkingAlert && screen.stage !== "incomingRinging" ? qsTr("Łączenie…")
                         : screen.ringing ? qsTr("Przychodzące połączenie głosowe")
-                        : screen.live ? "" : screen.stage === "ringing" ? qsTr("Dzwonienie…") : qsTr("Łączenie…")
+                        : screen.stage === "ringing" ? qsTr("Dzwonienie…") : qsTr("Łączenie…")
                     textStyle.color: Color.White
                 }
                 Label {
@@ -147,14 +159,14 @@ Sheet {
                 }
                 CallSlider {
                     visible: screen.ringing
-                    enabled: !screen.answering && !screen.checkingAlert
+                    enabled: !screen.answering
                     stageWidth: screen.stageWidth
                     layoutProperties: AbsoluteLayoutProperties {
                         positionX: screen.px(27)
                         positionY: screen.px(554) + screen.shift
                     }
                     onAnswered: screen.reply()
-                    onDeclined: if (!screen.checkingAlert) screen.hangup()
+                    onDeclined: screen.hangup()
                 }
                 Container {
                     visible: !screen.ringing

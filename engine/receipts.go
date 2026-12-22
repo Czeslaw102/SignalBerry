@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"math"
 	"sync"
 	"time"
@@ -108,13 +109,48 @@ func (a *account) markVisibleRead(ctx context.Context, r command) (bool, error) 
 	if !r.Visible || r.Through < 0 || (r.Through == 0 && (len(r.Read) == 0 || len(r.Read) > readBatch)) {
 		return false, nil
 	}
+	// Discover unread rows on a WAL snapshot without holding the writer lock.
+	// Recheck these IDs inside the write transaction in case an edit or deletion raced us.
+	// Keep the short path cheap without building and serializing an unbounded
+	// ID list when an imported conversation has many unread messages.
+	const maxCandidates = 512
+	var candidates []int64
+	if r.Through > 0 {
+		rows, err := a.snapshots.QueryContext(ctx, `SELECT m.id FROM conversation_unread u CROSS JOIN message m ON m.id=u.message
+			WHERE u.owner=?1 AND u.peer=?2 AND m.sent>0 AND (m.timeline_at,m.id)<=
+			(SELECT timeline_at,id FROM message WHERE owner=?1 AND peer=?2 AND id=?3) LIMIT ?4`,
+			r.Owner, r.Peer, r.Through, maxCandidates+1)
+		if err != nil {
+			return false, err
+		}
+		candidates = []int64{}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return false, err
+			}
+			candidates = append(candidates, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		if r.affectedIDs != nil && len(candidates) <= maxDeltaKeys {
+			*r.affectedIDs = candidates
+		}
+		if len(candidates) > maxCandidates {
+			// Let INSERT ... SELECT stream the original, bounded time range.
+			candidates = nil
+		}
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
 	if r.Through > 0 {
-		changed, err := markConversationRead(ctx, tx, r.Owner, r.Peer, r.Through, 0)
+		changed, err := markConversationRead(ctx, tx, r.Owner, r.Peer, r.Through, 0, candidates)
 		if err != nil {
 			return false, err
 		}
@@ -147,13 +183,25 @@ func (a *account) markVisibleRead(ctx context.Context, r command) (bool, error) 
 	return changed, tx.Commit()
 }
 
-func markConversationRead(ctx context.Context, tx *sql.Tx, owner, peer string, through, cutoff int64) (bool, error) {
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO incoming_read(owner,sender,sent,acknowledged)
+func markConversationRead(ctx context.Context, tx *sql.Tx, owner, peer string, through, cutoff int64, candidates []int64) (bool, error) {
+	source := "live_message m"
+	args := []any{owner, peer, through, cutoff}
+	if candidates != nil {
+		ids, err := json.Marshal(candidates)
+		if err != nil {
+			return false, err
+		}
+		// Drive the join by primary key even when a long conversation has no unread rows.
+		source = "json_each(?5) ids CROSS JOIN live_message m ON m.id=ids.value"
+		args = append(args, string(ids))
+	}
+	query := `INSERT OR IGNORE INTO incoming_read(owner,sender,sent,acknowledged)
 		SELECT m.owner,m.sender,coalesce((SELECT max(e.sent) FROM message_edit e WHERE e.message=m.id),m.sent),0
-		FROM live_message m WHERE m.owner=?1 AND m.peer=?2 AND m.sender<>m.owner AND m.sent>0
+		FROM ` + source + ` WHERE m.owner=?1 AND m.peer=?2 AND m.sender<>m.owner AND m.sent>0
 		AND (?3=0 OR (m.timeline_at,m.id)<=(SELECT timeline_at,id FROM message
 		 WHERE owner=?1 AND peer=?2 AND id=?3))
-		AND (?4=0 OR m.timeline_at<=?4)`, owner, peer, through, cutoff)
+		AND (?4=0 OR m.timeline_at<=?4)`
+	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}

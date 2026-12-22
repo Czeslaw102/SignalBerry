@@ -172,7 +172,7 @@ func (a *account) handleHubAction(ctx context.Context, inv hubInvocation) error 
 				return err
 			}
 		} else {
-			read, err := markConversationRead(ctx, tx, owner, peer, 0, cutoff)
+			read, err := markConversationRead(ctx, tx, owner, peer, 0, cutoff, nil)
 			if err != nil {
 				return err
 			}
@@ -186,8 +186,10 @@ func (a *account) handleHubAction(ctx context.Context, inv hubInvocation) error 
 		diagnose(ctx, "hub action queued action=%s items=%d", inv.action, len(peers))
 		a.wakeHub()
 	}
-	if changed {
+	if len(peers) > 0 {
 		a.changed()
+	}
+	if changed {
 		a.wakeReads()
 	}
 	return nil

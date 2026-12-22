@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"go.mau.fi/mautrix-signal/pkg/signalmeow"
 	"go.mau.fi/mautrix-signal/pkg/signalmeow/protobuf/signalpb"
 )
 
@@ -108,7 +107,9 @@ func (a *account) video(ctx context.Context, r command, online bool) (videoPrevi
 			out.Poster = poster
 		}
 	}
-	if _, err = os.Stat(path); err == nil {
+	if restored := restoredAttachmentPath(a.dir, id, r.Attachment, p); fileExists(restored) {
+		out.Path = restored
+	} else if _, err = os.Stat(path); err == nil {
 		now := time.Now()
 		_ = os.Chtimes(path, now, now)
 		out.Path = path
@@ -142,14 +143,16 @@ func (a *account) video(ctx context.Context, r command, online bool) (videoPrevi
 			if r.Automatic {
 				out.Poster = a.videoBlurPoster(ctx, r, p, poster)
 				out.Provisional = out.Poster != ""
-				return out, nil
+				if !errors.Is(err, errAttachmentUnavailable) || out.Poster != "" {
+					return out, nil
+				}
 			}
 			return out, err
 		}
 		out.Path = path
 	}
 	if out.Poster == "" {
-		if thumbnail := a.makeVideoPoster(ctx, path, true); len(thumbnail) != 0 {
+		if thumbnail := a.makeVideoPoster(ctx, out.Path, true); len(thumbnail) != 0 {
 			if err = a.publishPoster(ctx, r, dir, poster, thumbnail); err == nil {
 				out.Poster = poster
 			}
@@ -225,7 +228,7 @@ func (a *account) cacheVideo(ctx context.Context, r command, p *signalpb.Attachm
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = signalmeow.DownloadAttachmentWithPointer(ctx, p, nil, f)
+	_, err = a.downloadStoredAttachment(ctx, p, f)
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}

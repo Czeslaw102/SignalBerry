@@ -22,6 +22,28 @@ CREATE TABLE IF NOT EXISTS group_message_recipient (
  PRIMARY KEY(owner,peer,sent,recipient));
 `
 
+// The roster contains full members only. The owner's membership lives on the
+// group row and can change independently (for example after leaving a group).
+func (a *account) groupsInCommon(ctx context.Context, owner, member string) ([]contact, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT g.peer, coalesce(nullif(g.title,''),'Signal'), g.avatar, g.admin
+		FROM signalberry_group g WHERE g.owner=? AND g.joined='member'
+		AND EXISTS (SELECT 1 FROM signalberry_group_member m WHERE m.owner=g.owner AND m.peer=g.peer AND m.member=?)
+		ORDER BY 2 COLLATE NOCASE, g.peer`, owner, member)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	groups := []contact{}
+	for rows.Next() {
+		item := contact{Group: true, GroupState: "member"}
+		if err = rows.Scan(&item.Peer, &item.Name, &item.Avatar, &item.GroupAdmin); err != nil {
+			return nil, err
+		}
+		groups = append(groups, item)
+	}
+	return groups, rows.Err()
+}
+
 // These subqueries use the outer message row m. A saved recipient list takes
 // precedence over cached membership, which is only a fallback for older messages.
 const groupRecipientSnapshotSQL = `SELECT recipient FROM group_message_recipient

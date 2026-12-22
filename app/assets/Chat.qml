@@ -28,9 +28,10 @@ CallPage {
     property real infoMessage: 0
     property int receiptPage: 0
     property int receiptsPerPage: 12
-    property bool showCallTest: !!navigator && !!navigator.session.callTest && !!peer && peer !== owner && peer.indexOf(":") < 0
+    property bool showCallTest: !!navigator && !navigator.inHub && !!navigator.session.callTest && !!peer && peer !== owner && peer.indexOf(":") < 0
     property string panelKind
     property variant panelInfo
+    property bool groupReceiptInfo: panelKind === "info" && !!person && !!person.group && !!panelInfo && !!panelInfo.group && !!panelInfo.own
     property variant pinItem
     property bool panelConfirmed: false
     property real panelPinJump: 0
@@ -48,6 +49,7 @@ CallPage {
     property variant photoQueue: []
     property variant photoPaths: ({})
     property variant photoFailures: ({})
+    property variant unavailableMedia: ({})
     property variant pendingPhoto
     property real requestedFloor: 0
     property bool loadedOlder: false
@@ -55,10 +57,26 @@ CallPage {
     property bool opened: false
     property int conversationGeneration: 0
     property string readId
-    property real readThrough: 0
     property bool readOnOpen: true
+    property string timelineEpoch: ""
+    property real timelineCursor: 0
     property string historyId
+    property real historyRevision: -1
+    property bool historyReady: false
     property string sendId
+    property string voiceDraft
+    property real voiceDraftDuration: 0
+    property string voiceRequest
+    property string voiceLoading
+    property real voiceSeek: -1
+    property variant voiceDetails: ({})
+    property string voicePlaying: voicePlayer.playingFile
+    property real voiceDuration: voicePlayer.durationMs
+    property real voicePosition: voicePlayer.shownPositionMs
+    property bool voicePaused: voicePlayer.paused
+    property bool voiceAvailable: visibleChat && navigator && !navigator.callState && !navigator.callRequest && !voiceRecorder.recording
+    property bool canRecordVoice: voiceAvailable && online && canWriteInGroup && !sending &&
+        !editing && !staged && !composer.text.trim() && !panelKind
     property string staged
     property string attachmentInfoId
     property bool stagedVideo: false
@@ -99,10 +117,12 @@ CallPage {
         videoPosters = ({})
         photoFailures = ({})
     }
-    property real revision: navigator ? navigator.session.revision : 0
+    property real revision: !navigator ? 0 : navigator.session.chatPeer === peer
+        ? Number(navigator.session.chatRevision || 0) : navigator.session.revision
     property bool showReadReceipts: !!navigator && !!navigator.session.readReceipts
     property bool messageReady: visibleChat && navigator.online && canWriteInGroup && !sending
         && !changeId && !preparingPoster && !attachmentInfoId && (!staged || !attachmentBusy)
+        && !voiceRecorder.recording && !voiceDraft
         && (!!composer.text.trim() || (!editing && !!staged))
     property bool canSend: messageReady && !panelKind && !videoOpeningEnter
     // -2 means no pending scroll. -1 means the latest message.
@@ -118,16 +138,27 @@ CallPage {
     property string videoRequest: activeVideoUpload()
     onVideoRequestChanged: if (cancellingVideo !== videoRequest) cancellingVideo = ""
 
-    function open(nav, contact) {
+    property bool hasHubOpenAction: false
+
+    function open(nav, contact, initialHistory) {
         resetConversation()
+        if (nav.inHub && !hasHubOpenAction) {
+            addAction(hubOpenAction, ActionBarPlacement.InOverflow)
+            hasHubOpenAction = true
+        }
         ++conversationGeneration
         person = contact
         owner = nav.session.owner
         navigator = nav
         restoreDraft()
         opened = true
-        if (outgoing.length) renderTimeline()
-        load(0)
+        if (initialHistory !== undefined) {
+            applyHistory(initialHistory, 0, 0)
+            if (!nav.inHub) load(0)
+        } else {
+            if (outgoing.length) renderTimeline()
+            load(0)
+        }
     }
 
     function resetConversation() {
@@ -137,9 +168,13 @@ CallPage {
         pick.requestGeneration = 0
         historyId = readId = sendId = changeId = pinsId = photoId = posterId =
             messageInfoId = attachmentInfoId = cancellingVideo = ""
+        historyRevision = -1
+        timelineEpoch = ""
+        timelineCursor = 0
+        historyReady = false
+        historyDirty = false
         historyError = posterKey = incomingPosterPath = ""
         editing = jumpTarget = highlightedMessage = requestedAround = requestedBefore = requestedFloor = 0
-        readThrough = 0
         olderRetryAt = 0
         readOnOpen = true
         nextScroll = -2
@@ -153,15 +188,19 @@ CallPage {
         photoFailures = ({})
         videoData = ({})
         videoPosters = ({})
+        voiceDetails = ({})
         staged = ""
         stagedPoster = posterAttemptFor = ""
         preparingPoster = false
         messages = []
+        unavailableMedia = ({})
         if (rows.size()) rows.clear()
         rowCount = 0
     }
 
     function closeConversation() {
+        discardVoice()
+        stopVoicePlayback()
         opened = false
         chatSearch.close()
         if (posterCapture.control) posterCapture.control.cancel()
@@ -171,7 +210,6 @@ CallPage {
         move.stop()
         pinTime.stop()
         if (pick.requestGeneration) pick.close()
-        if (save.requestGeneration) save.close()
         videoOpeningEnter = panelConfirmed = false
         panelPinJump = 0
         if (panelKind) chatDialog.close()
@@ -234,7 +272,19 @@ CallPage {
         requestedBefore = before
         requestedAround = around || 0
         requestedFloor = !before && !around && loadedOlder && messages.length ? messages[messages.length - 1].id : 0
-        historyId = bridge.request("history", {owner:owner, peer:page.peer, before:before, floor:requestedFloor, around:requestedAround})
+        historyRevision = navigator.session.revision
+        historyId = bridge.request("history", {owner:owner, peer:page.peer, before:before, floor:requestedFloor, around:requestedAround,
+            incremental:true, epoch:(!before && !around && historyReady) ? timelineEpoch : "", cursor:timelineCursor})
+    }
+
+    function catchUp(epoch, changedRevision) {
+        if (!opened || detachedHistory) return
+        if (epoch && epoch === timelineEpoch && timelineCursor >= changedRevision) return
+        if (!visibleChat) {
+            historyDirty = true
+            return
+        }
+        load(0)
     }
 
     function loadOlder() {
@@ -271,6 +321,7 @@ CallPage {
             more = hasMore
             messages = data
         } else if (!around) {
+            historyReady = true
             messages = data
             if (!requestedFloor) more = hasMore
         }
@@ -287,12 +338,15 @@ CallPage {
         while (prefix < previous && prefix < next.length && rows.value(prefix).key === next[prefix].key)
             ++prefix
         var sameOrder = prefix === previous && previous === next.length
+        var followNewest = previous > 0 && next.length > 0 && prefix === 0 &&
+            visibleChat && !detachedHistory && !jumpTarget && nextScroll === -2 && scroll.atBeginning && !scroll.scrolling
         updatingRows = true
         if (!sameOrder) bridge.traceModel(true, previous, next.length, prefix)
         Format.updateRows(rows, next, "key", Format.sameTimelineRow)
         rowCount = next.length
         updatingRows = false
         if (!sameOrder) bridge.traceModel(false, previous, next.length, prefix)
+        if (followNewest) scrollTo(-1)
         prefetchPhotos()
         scheduleRead()
         scheduleOlder()
@@ -316,9 +370,8 @@ CallPage {
             }
         }
         if (!through) return
-        if (readOnOpen || through !== readThrough || Format.newestPageHasUnread(messages)) {
+        if (readOnOpen || Format.newestPageHasUnread(messages)) {
             readOnOpen = false
-            readThrough = through
             readId = bridge.request("read", {owner:owner, peer:peer, visible:true, through:through})
         }
     }
@@ -421,7 +474,6 @@ CallPage {
         infoMessage = receiptPage = 0
         messageInfoId = messageInfoError = ""
         panelInfo = pinItem = null
-        memberReceipts.removeAll()
         deletion = ({})
     }
 
@@ -485,6 +537,16 @@ CallPage {
 
     function sentMessage(item, error, cancelled) {
         if (!opened) return
+        if (item.voice) {
+            if (error && !voiceDraft && !voiceRecorder.recording) {
+                voiceDraft = item.path
+                voiceDraftDuration = item.voiceDuration
+                if (!quoteEntry) quoteEntry = item.quoted
+            } else bridge.discardVoiceRecording(item.path)
+            renderTimeline()
+            load(0)
+            return
+        }
         if (error && (!item.video || (!editing && !composer.text && !staged && !quoteEntry && !sending))) {
             restoreDraft()
             if (!cancelled) {
@@ -592,6 +654,7 @@ CallPage {
         if (detachedHistory || requestedAround) {
             historyId = ""
             detachedHistory = loadedOlder = refreshPending = false
+            timelineEpoch = ""
             readOnOpen = true
             load(0)
         }
@@ -612,6 +675,8 @@ CallPage {
     }
 
     function showMemberReceipts() {
+        if (!groupReceiptInfo || !groupReceiptSection.control) return
+        var memberReceipts = groupReceiptSection.control.rows
         memberReceipts.removeAll()
         var members = panelInfo && panelInfo.members ? panelInfo.members : []
         var start = receiptPage * receiptsPerPage
@@ -662,7 +727,11 @@ CallPage {
     }
 
     function saveFile(item) {
-        if (opened && navigator) navigator.saveAttachment(owner, peer, item)
+        if (mediaUnavailable(item) && navigator) {
+            navigator.showNotice(qsTr("Plik załącznika nie jest dostępny w SignalBerry."))
+            return
+        }
+        if (opened && navigator) navigator.saveAttachment(owner, peer, item, person)
     }
 
     function gotPhoto(item, path) {
@@ -671,8 +740,70 @@ CallPage {
     }
 
     function mediaKey(item) { return item ? item.video || item.photo || "" : "" }
+    function mediaUnavailable(item) { return !!item && (!!item.unavailable || !!unavailableMedia[item.file]) }
+
+    function startVoice() {
+        if (!canRecordVoice || voiceDraft) return
+        pickingEmoji = false
+        stopVoicePlayback()
+        voiceRecorder.start()
+    }
+
+    function sendVoice() {
+        if (voiceRecorder.recording) {
+            voiceRecorder.finish()
+            return
+        }
+        if (!voiceDraft || !voiceAvailable || !online || !canWriteInGroup || sending || panelKind) return
+        navigator.sendMessage({owner:owner, peer:peer, message:quoteEntry ? quoteEntry.message : 0,
+            text:"", path:voiceDraft, voice:true, voiceDuration:voiceDraftDuration}, quoteEntry)
+        voiceDraft = ""
+        voiceDraftDuration = 0
+        quoteEntry = null
+        if (detachedHistory) showLatest()
+        renderTimeline()
+        if (!scroll.atBeginning) scrollTo(-1)
+    }
+
+    function discardVoice() {
+        voiceRecorder.discard()
+        if (voiceDraft) bridge.discardVoiceRecording(voiceDraft)
+        voiceDraft = ""
+        voiceDraftDuration = 0
+    }
+
+    function stopVoicePlayback() {
+        var request = voiceRequest
+        voiceRequest = ""
+        voiceLoading = ""
+        if (request) bridge.cancelOpenRequest(request)
+        voicePlayer.clear()
+    }
+
+    function playVoice(item, fraction) {
+        if (mediaUnavailable(item) && navigator) {
+            navigator.showNotice(qsTr("Plik załącznika nie jest dostępny w SignalBerry."))
+            return
+        }
+        if (!voiceAvailable || panelKind || voiceRequest || !item.voice || !item.file) return
+        var file = String(item.file)
+        if (voicePlaying === file) {
+            if (fraction >= 0) voicePlayer.seekFraction(fraction)
+            else if (voicePaused) voicePlayer.play()
+            else voicePlayer.pause()
+            return
+        }
+        voicePlayer.clear()
+        voiceLoading = file
+        voiceSeek = fraction
+        voiceRequest = bridge.request("voice", {owner:owner, peer:peer, attachment:item.file, token:item.voice})
+    }
 
     function openFile(item) {
+        if (mediaUnavailable(item)) {
+            navigator.showNotice(qsTr("Plik załącznika nie jest dostępny w SignalBerry."))
+            return
+        }
         cancelIncomingPoster()
         if (item.video) {
             var data = videoData[item.video]
@@ -683,6 +814,7 @@ CallPage {
                 return
             }
             pendingPhoto = item
+            navigator.showNotice(qsTr("Pobieranie załącznika…"))
             fetchPhoto()
             return
         }
@@ -695,12 +827,13 @@ CallPage {
             return
         }
         pendingPhoto = item
+        navigator.showNotice(qsTr("Pobieranie załącznika…"))
         fetchPhoto()
     }
 
     function needsPreview(item) {
         var key = mediaKey(item)
-        if (!key || photoFailures[key] > Date.now()) return false
+        if (!key || mediaUnavailable(item) || photoFailures[key] > Date.now()) return false
         var preview = item.video ? videoPosters[key] : photoPaths[key]
         return !preview || !bridge.hasFile(preview)
     }
@@ -739,21 +872,60 @@ CallPage {
     function handleResult(id, data, error) {
         if (!opened) return
         if (chatSearch.acceptResult(id, data, error)) return
-        if (id === historyId) {
+        if (id === voiceRequest) {
+            var file = voiceLoading
+            voiceRequest = ""
+            voiceLoading = ""
+            if (!voiceAvailable) return
+            if (error || !data || !data.path) navigator.showNotice(error || qsTr("Nie udało się odtworzyć nagrania."))
+            else {
+                voiceDetails = Format.withEntry(voiceDetails, file, {duration:data.duration, wave:data.wave})
+                voicePlayer.startVoice(file, data.path, voiceSeek, Math.max(0, Number(data.duration) || 0) * 1000)
+            }
+        } else if (id === historyId) {
             historyId = ""
             historyError = error || ""
             var around = requestedAround
             requestedAround = 0
             if (!error) {
                 olderRetryAt = 0
-                applyHistory(data || [], requestedBefore, around)
+                var batch = data && data.epoch ? data : null
+                var fresh = batch ? (batch.messages || []) : (data || [])
+                if (batch && batch.delta) {
+                    if (batch.ids && batch.ids.length) {
+                        messages = Format.mergeHistoryChanges(messages, fresh, batch.ids, more)
+                        if (!loadedOlder && messages.length > 50) {
+                            more = true
+                            messages = messages.slice(0, 50)
+                        }
+                        navigator.clearConfirmedSends(peer, messages)
+                        renderTimeline()
+                        refreshPins()
+                    }
+                } else {
+                    if (batch && batch.truncated) more = true
+                    applyHistory(fresh, requestedBefore, around)
+                }
+                if (!requestedBefore && !around && !navigator.inHub) {
+                    if (messages.length) navigator.rememberPreview(peer, messages[0])
+                    navigator.rememberChatStart(peer, historyRevision, messages)
+                }
+                if (batch && !requestedBefore && !around) {
+                    timelineCursor = batch.revision
+                    timelineEpoch = batch.epoch
+                    if (batch.delta && !messages.length && more) {
+                        timelineEpoch = ""
+                        refreshPending = true
+                    }
+                }
             } else {
                 if (requestedBefore) olderRetryAt = Date.now() + 3000
                 jumpTarget = 0
             }
             if (refreshPending) {
                 refreshPending = false
-                load(0)
+                if (visibleChat) load(0)
+                else historyDirty = true
             }
         } else if (id === pinsId) {
             pinsId = ""
@@ -781,7 +953,6 @@ CallPage {
         } else if (id === readId) {
             readId = ""
             if (error) {
-                readThrough = 0
                 readOnOpen = true
             } else if (data) load(0)
         } else if (id === sendId) {
@@ -805,7 +976,9 @@ CallPage {
             photoId = ""
             photoRequest = null
             var key = mediaKey(item)
-            var path = item.video ? (data ? data.path || "" : "") : data || ""
+            var unavailable = !!(data && data.unavailable)
+            if (unavailable) unavailableMedia = Format.withEntry(unavailableMedia, item.file, true)
+            var path = error ? "" : item.video ? (data ? data.path || "" : "") : data || ""
             if (item.video && data && data.poster)
                 videoPosters = Format.withEntry(videoPosters, key, data.poster)
             if (path && !error) {
@@ -816,7 +989,7 @@ CallPage {
                     (error || (item.video ? !data || !data.poster : !path)))
                 photoFailures = Format.withEntry(photoFailures, key, Date.now() + 30000)
 
-            if (pendingPhoto && pendingPhoto.file === item.file && (!photoAutomatic || path)) {
+            if (pendingPhoto && pendingPhoto.file === item.file && (!photoAutomatic || path || unavailable)) {
                 pendingPhoto = null
                 if (visibleChat) {
                     if (path && !error) {
@@ -842,15 +1015,30 @@ CallPage {
         }
     }
 
+    property bool historyDirty: false
     onRevisionChanged: if (opened) {
-        if (panelKind === "info" && panelInfo && panelInfo.group && panelInfo.own) refreshMessageInfo()
+        if (!visibleChat) {
+            historyDirty = true
+            return
+        }
+        if (groupReceiptInfo) refreshMessageInfo()
         if (detachedHistory) refreshPins()
-        else load(0)
+        else if (!navigator.session.timelineEpoch) load(0)
     }
     property bool visibleChat: opened && !!navigator && navigator.chatsVisible && navigator.top === page && navigator.foreground
+    property bool voiceInterrupted: !visibleChat || !!(navigator && (navigator.callState || navigator.callRequest))
+    onVoiceInterruptedChanged: if (voiceInterrupted) {
+        voiceRecorder.discard()
+        stopVoicePlayback()
+    }
     onVisibleChatChanged: {
         if (pickerSlot.control) pickerSlot.control.modelActive = visibleChat && pickingEmoji
         if (visibleChat) {
+            if (historyDirty) {
+                historyDirty = false
+                if (!detachedHistory) load(0)
+                if (groupReceiptInfo) refreshMessageInfo()
+            }
             prepareStagedPoster()
             pinTime.start()
             prefetchPhotos()
@@ -920,7 +1108,8 @@ CallPage {
         person: page.person
         appBridge: page.appBridge
         avatarPath: page.navigator ? page.navigator.avatarPath(page.person) : ""
-        status: page.navigator && !page.navigator.online ? qsTr("Łączenie z Signalem…")
+        status: page.navigator && page.navigator.session.state === "serviceUnavailable" ? page.navigator.waitingForService
+            : page.navigator && !page.navigator.online ? qsTr("Łączenie z Signalem…")
             : page.person && page.person.groupState === "invited" ? qsTr("Zaproszenie do grupy")
             : ""
         showCallTest: page.showCallTest
@@ -931,6 +1120,7 @@ CallPage {
         }
         onBack: if (page.navigator.top === page) {
             if (page.panelKind) chatDialog.close()
+            else if (page.navigator.inHub) bridge.closeHubCard()
             else page.navigator.pop()
         }
         onProfileRequested: if (!page.panelKind && page.navigator && page.navigator.top === page) page.navigator.openProfile(page.person)
@@ -1040,7 +1230,7 @@ CallPage {
                     onTriggered: {
                         var item = rows.data(indexPath)
                         if (item && item.poll) page.navigator.openGroupPoll(page.peer, item.message)
-                        else if (item && item.file) page.openFile(item)
+                        else if (item && item.file && (!item.voice || page.mediaUnavailable(item))) page.openFile(item)
                     }
                 }
                 ActivityIndicator {
@@ -1065,12 +1255,8 @@ CallPage {
                     icon: "asset:///images/bottom.png"
                     onTriggered: page.showLatest()
                 }
-                Busy {
-                    running: !!page.historyId && !page.rowCount
-                    text: qsTr("Wczytuję rozmowę…")
-                }
                 Label {
-                    visible: !page.historyId && !page.rowCount && !page.historyError
+                    visible: page.historyReady && !page.rowCount && !page.historyError
                     horizontalAlignment: HorizontalAlignment.Center
                     verticalAlignment: VerticalAlignment.Center
                     text: qsTr("Brak wiadomości")
@@ -1226,6 +1412,15 @@ CallPage {
                 sending: page.sending
                 editing: !!page.editing
                 canSend: page.canSend
+                canRecord: page.canRecordVoice
+                recording: voiceRecorder.recording
+                voiceDraft: !!page.voiceDraft
+                voiceElapsed: voiceRecorder.recording ? voiceRecorder.duration : page.voiceDraftDuration
+                canSendVoice: recording || (!!page.voiceDraft && page.voiceAvailable && page.online &&
+                    page.canWriteInGroup && !page.sending && !page.panelKind)
+                onStartVoice: page.startVoice()
+                onSendVoice: page.sendVoice()
+                onDiscardVoice: page.discardVoice()
                 onToggleEmoji: page.pickingEmoji = !page.pickingEmoji
                 onDraftChanged: page.rememberDraft(value)
                 onPickFile: {
@@ -1246,6 +1441,35 @@ CallPage {
     }
 
     attachedObjects: [
+        ActionItem {
+            id: hubOpenAction
+            title: qsTr("Otwórz w SignalBerry")
+            imageSource: "asset:///images/message.png"
+            ActionBar.placement: ActionBarPlacement.InOverflow
+            enabled: page.visibleChat && !page.panelKind
+            onTriggered: bridge.openFromHub(page.owner, page.peer, "")
+        },
+        VoiceRecorder {
+            id: voiceRecorder
+            onFailed: if (page.visibleChat) page.navigator.showNotice(qsTr("Nie udało się uruchomić nagrywania."))
+            onFinished: {
+                page.voiceDraft = file
+                page.voiceDraftDuration = milliseconds
+                page.sendVoice()
+            }
+        },
+        VoicePlayer {
+            id: voicePlayer
+            seekWatchdog: voiceSeekTimeout
+            onFailed: if (page.visibleChat) page.navigator.showNotice(qsTr("Nie udało się odtworzyć nagrania."))
+            onSeekFailed: if (page.visibleChat) page.navigator.showNotice(qsTr("Nie udało się przewinąć nagrania."))
+        },
+        PollTimer {
+            id: voiceSeekTimeout
+            interval: 1800
+            singleShot: true
+            onTimeout: voicePlayer.seekTimedOut()
+        },
         ComponentDefinition {
             id: pinnedRowDef
             ChatPanelRow {
@@ -1340,35 +1564,44 @@ CallPage {
                         detail: page.timestamp(page.panelInfo ? page.panelInfo.read : 0)
                         interactive: false
                     }
-                    Container {
-                        visible: !!page.panelInfo && page.panelInfo.own && page.panelInfo.group
+                    ControlDelegate {
+                        id: groupReceiptSection
+                        visible: page.groupReceiptInfo
+                        delegateActive: page.groupReceiptInfo
                         horizontalAlignment: HorizontalAlignment.Fill
-                        ChatPanelRow {
-                            title: qsTr("Potwierdzenia członków grupy")
-                            detail: page.panelInfo && page.panelInfo.members && page.panelInfo.members.length
-                                ? "" : qsTr("Brak dostępnych potwierdzeń.")
-                            interactive: false
-                        }
-                        Container {
-                            id: memberReceipts
-                            horizontalAlignment: HorizontalAlignment.Fill
-                        }
-                        Container {
-                            visible: page.panelInfo && !!page.panelInfo.members && page.panelInfo.members.length > page.receiptsPerPage
-                            horizontalAlignment: HorizontalAlignment.Fill
-                            layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
-                            Button {
-                                text: qsTr("Wstecz")
-                                enabled: page.receiptPage > 0
-                                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-                                onClicked: { page.receiptPage -= 1; page.showMemberReceipts() }
-                            }
-                            Button {
-                                text: qsTr("Dalej")
-                                enabled: page.panelInfo && !!page.panelInfo.members &&
-                                    (page.receiptPage + 1) * page.receiptsPerPage < page.panelInfo.members.length
-                                layoutProperties: StackLayoutProperties { spaceQuota: 1 }
-                                onClicked: { page.receiptPage += 1; page.showMemberReceipts() }
+                        onControlChanged: if (control) page.showMemberReceipts()
+                        sourceComponent: ComponentDefinition {
+                            Container {
+                                property alias rows: memberReceipts
+                                horizontalAlignment: HorizontalAlignment.Fill
+                                ChatPanelRow {
+                                    title: qsTr("Potwierdzenia członków grupy")
+                                    detail: page.panelInfo && page.panelInfo.members && page.panelInfo.members.length
+                                        ? "" : qsTr("Brak dostępnych potwierdzeń.")
+                                    interactive: false
+                                }
+                                Container {
+                                    id: memberReceipts
+                                    horizontalAlignment: HorizontalAlignment.Fill
+                                }
+                                Container {
+                                    visible: page.panelInfo && !!page.panelInfo.members && page.panelInfo.members.length > page.receiptsPerPage
+                                    horizontalAlignment: HorizontalAlignment.Fill
+                                    layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
+                                    Button {
+                                        text: qsTr("Wstecz")
+                                        enabled: page.receiptPage > 0
+                                        layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                                        onClicked: { page.receiptPage -= 1; page.showMemberReceipts() }
+                                    }
+                                    Button {
+                                        text: qsTr("Dalej")
+                                        enabled: page.panelInfo && !!page.panelInfo.members &&
+                                            (page.receiptPage + 1) * page.receiptsPerPage < page.panelInfo.members.length
+                                        layoutProperties: StackLayoutProperties { spaceQuota: 1 }
+                                        onClicked: { page.receiptPage += 1; page.showMemberReceipts() }
+                                    }
+                                }
                             }
                         }
                     }

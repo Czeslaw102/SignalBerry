@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
@@ -80,18 +81,25 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, r command, u
 	if len(r.Text) > 12<<10 {
 		return 0, errors.New("Tekst jest za długi (maks. 12 KiB).")
 	}
-	video := r.cancellableVideo()
-	if video {
+	if r.Voice && r.Path == "" {
+		return 0, errors.New("Nagranie nie jest już dostępne.")
+	}
+	releaseDuringUpload := r.cancellableVideo() || r.Voice
+	if releaseDuringUpload {
 		if err := a.transfer.Acquire(ctx, 1); err != nil {
 			return 0, err
 		}
 	}
+	prepareStart := time.Now()
 	target, err := a.sendDestination(ctx, cli, r.Owner, r.Peer)
+	if r.Path == "" {
+		diagnose(ctx, "text send destination elapsed_ms=%d result=%s", time.Since(prepareStart).Milliseconds(), diagnosticError(err))
+	}
 	var connection attachmentConnection
 	if err == nil && r.Path != "" {
 		connection = snapshotAttachmentConnection(cli)
 	}
-	if video {
+	if releaseDuringUpload {
 		a.transfer.Release(1)
 	}
 	if err != nil {
@@ -108,17 +116,28 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, r command, u
 		m.Body = proto.String(r.Text)
 	}
 	if r.Path != "" {
-		f, size, ct, err := a.openOutgoingAttachment(r.Path)
-		if err != nil {
-			return 0, err
+		var f *os.File
+		var size int64
+		var meta *signalpb.AttachmentPointer
+		if r.Voice {
+			f, size, meta, err = a.outgoingVoice(ctx, r.Path)
+			if err != nil {
+				return 0, err
+			}
+			defer os.Remove(f.Name())
+		} else {
+			var ct string
+			f, size, ct, err = a.openOutgoingAttachment(r.Path)
+			if err != nil {
+				return 0, err
+			}
+			meta = &signalpb.AttachmentPointer{
+				FileName: proto.String(filepath.Base(f.Name())), ContentType: proto.String(ct), Thumbnail: decodeUIPoster(r.Poster),
+			}
 		}
 		defer f.Close()
-		name := filepath.Base(f.Name())
-		meta := &signalpb.AttachmentPointer{
-			FileName: proto.String(name), ContentType: proto.String(ct), Thumbnail: decodeUIPoster(r.Poster),
-		}
 		var progress func(uploadProgress)
-		if videoExtension(meta, name) != "" {
+		if videoExtension(meta, meta.GetFileName()) != "" {
 			progress = r.progress
 			if progress != nil {
 				progress(uploadProgress{Stage: "preparing"})
@@ -187,7 +206,7 @@ func (a *account) send(ctx context.Context, cli *signalmeow.Client, r command, u
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if video {
+	if releaseDuringUpload {
 		if err := a.transfer.Acquire(ctx, 1); err != nil {
 			return 0, err
 		}
@@ -233,6 +252,25 @@ func (a *account) sendDestination(ctx context.Context, cli *signalmeow.Client, o
 }
 
 func (a *account) sendChatContent(ctx context.Context, cli *signalmeow.Client, peer string, target libsignalgo.ServiceID, content *signalpb.Content) error {
+	ctx = signalmeow.WithSentQueue(ctx, func(ctx context.Context, sent *signalpb.SyncMessage_Sent) bool {
+		owner := cli.Store.ACI.String()
+		if err := a.enqueueTranscript(owner, peer, sent); err != nil {
+			// A busy or full database must not turn an accepted recipient send
+			// into an invitation to send the same message to that contact again.
+			diagnose(ctx, "sent transcript queue insert failed error=%s", diagnosticError(err))
+			if err := cli.SendSentTranscript(ctx, sent); err != nil {
+				if err := a.enqueueTranscript(owner, peer, sent); err != nil {
+					diagnose(ctx, "sent transcript could not be retained error=%s", diagnosticError(err))
+					a.mu.Lock()
+					if a.client == cli {
+						a.state.SyncStoreFailures++
+					}
+					a.mu.Unlock()
+				}
+			}
+		}
+		return true
+	})
 	if id, ok := groupID(peer); ok {
 		// Read current membership before encrypting for the recipients.
 		cli.GroupCache.Delete(id)
@@ -269,14 +307,24 @@ func (a *account) sendChatContent(ctx context.Context, cli *signalmeow.Client, p
 
 func (a *account) sendData(ctx context.Context, cli *signalmeow.Client, owner, peer string, target libsignalgo.ServiceID, m *signalpb.DataMessage) error {
 	// Upstream reports note-to-self sync failures through its request logger.
-	log := zerolog.New(sendDiagnostics{ctx: ctx}).Level(zerolog.ErrorLevel)
-	if err := a.sendChatContent(log.WithContext(ctx), cli, peer, target, signalmeow.WrapDataMessage(m)); err != nil {
+	log := zerolog.New(syncDiagnostics{ctx: ctx}).Level(zerolog.ErrorLevel)
+	start := time.Now()
+	err := a.sendChatContent(log.WithContext(ctx), cli, peer, target, signalmeow.WrapDataMessage(m))
+	if len(m.Attachments) == 0 {
+		diagnose(ctx, "text send Signal request elapsed_ms=%d result=%s", time.Since(start).Milliseconds(), diagnosticError(err))
+	}
+	if err != nil {
 		return err
 	}
-	if _, err := a.recordAt(owner, peer, owner, m, int64(m.GetTimestamp())); err != nil {
+	start = time.Now()
+	_, err = a.recordAt(owner, peer, owner, m, int64(m.GetTimestamp()))
+	if len(m.Attachments) == 0 {
+		diagnose(ctx, "text send history commit elapsed_ms=%d result=%s", time.Since(start).Milliseconds(), diagnosticError(err))
+	}
+	if err != nil {
 		return errors.New("Wysłano do Signal, lecz zapis historii nie powiódł się.")
 	}
-	a.changed()
+	a.changedStamp(peer, dataStamp(m))
 	return nil
 }
 
@@ -295,6 +343,10 @@ func (a *account) download(ctx context.Context, owner string, r command, online 
 	if len(p.Key) != 64 || len(p.Digest) != 32 {
 		return savedAttachment{}, errors.New("Załącznik ma niekompletne dane szyfrowania.")
 	}
+	if restored := openBackupMedia(restoredAttachmentPath(a.dir, msg, r.Attachment, p), int64(p.GetSize())); restored != nil {
+		defer restored.Close()
+		return a.exportAttachment(r, p, restored)
+	}
 	var path string
 	if token != "" {
 		path = photoPath(a.dir, msg, r.Attachment, token)
@@ -305,7 +357,7 @@ func (a *account) download(ctx context.Context, owner string, r command, online 
 		if cached, err := os.Open(path); err == nil {
 			defer cached.Close()
 			if info, err := cached.Stat(); err == nil && info.Mode().IsRegular() && info.Size() == int64(p.GetSize()) {
-				return a.exportAttachment(r.Path, p, cached)
+				return a.exportAttachment(r, p, cached)
 			}
 		}
 	}
@@ -319,13 +371,13 @@ func (a *account) download(ctx context.Context, owner string, r command, online 
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if _, err = signalmeow.DownloadAttachmentWithPointer(ctx, p, nil, f); err != nil {
+	if _, err = a.downloadStoredAttachment(ctx, p, f); err != nil {
 		return savedAttachment{}, err
 	}
 	if _, err = f.Seek(0, io.SeekStart); err != nil {
 		return savedAttachment{}, err
 	}
-	return a.exportAttachment(r.Path, p, f)
+	return a.exportAttachment(r, p, f)
 }
 
 func attachmentName(name string, pointer *signalpb.AttachmentPointer) string {
@@ -379,7 +431,7 @@ func attachmentExtension(contentType string) string {
 	return ""
 }
 
-func (a *account) exportAttachment(target string, pointer *signalpb.AttachmentPointer, file io.Reader) (savedAttachment, error) {
+func (a *account) exportAttachment(r command, pointer *signalpb.AttachmentPointer, file io.Reader) (savedAttachment, error) {
 	buffer := bufio.NewReader(file)
 	header, err := buffer.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -405,8 +457,12 @@ func (a *account) exportAttachment(target string, pointer *signalpb.AttachmentPo
 		folder = "photos"
 	}
 	// Accept an explicit destination from older clients that used the native saver.
+	target := r.Path
 	automatic := target == ""
 	if automatic {
+		if r.ExportName != "" && !image && pointer.GetFlags()&voiceFlag != 0 {
+			name = voiceExportFilename(r.ExportName, name, declared)
+		}
 		name = strings.TrimLeft(name, ".")
 		if name == "" {
 			name = "zalacznik"
@@ -448,6 +504,24 @@ func (a *account) exportAttachment(target string, pointer *signalpb.AttachmentPo
 		return savedAttachment{}, err
 	}
 	return savedAttachment{Name: filepath.Base(path), Folder: folder}, nil
+}
+
+func voiceExportFilename(stem, original, contentType string) string {
+	stem = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return ' '
+		}
+		return r
+	}, stem)
+	stem = strings.Trim(strings.Join(strings.Fields(stem), " "), " .")
+	if stem == "" || len(stem) > 200 {
+		return original
+	}
+	ext := attachmentExtension(contentType)
+	if ext == "" {
+		ext = filepath.Ext(original)
+	}
+	return stem + ext
 }
 
 func (a *account) photoExportPath(name string) (string, error) {

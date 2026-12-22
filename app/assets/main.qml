@@ -6,21 +6,43 @@ import "Presentation.js" as Format
 // Uses the native Cascades side menu as in HyperBerry's main.qml.
 TabbedPane {
     id: root
+    property variant coverCounts: ({})
     showTabsOnActionBar: false
+    // A minimized call can be controlled from the active application's other pages.
+    shortcuts: [
+        DeviceShortcut {
+            type: DeviceShortcuts.SendTap
+            enabled: !!nav && nav.foreground && nav.showCallBanner && nav.callState.inbound &&
+                nav.callState.stage === "incomingRinging" && !nav.callCommand && !voiceCall.answering
+            onTriggered: voiceCall.reply()
+        },
+        DeviceShortcut {
+            type: DeviceShortcuts.EndTap
+            enabled: !!nav && nav.foreground && nav.showCallBanner && nav.callState.stage !== "ending"
+            onTriggered: nav.endVoiceCall()
+        }
+    ]
     peekEnabled: !!nav && nav.linked && (activeTab !== chatsTab || !nav.top || !nav.top.noPeek)
-    onActiveTabChanged: if (nav && nav.linked) nav.poll()
+    onActiveTabChanged: if (nav && nav.linked) {
+        nav.poll()
+    }
+    onCreationCompleted: {
+        var cover = (wideCover ? passportCover : standardCover).createObject()
+        if (cover) Application.setCover(cover)
+    }
 
     Menu.definition: MenuDefinition {
-        settingsAction: SettingsActionItem { onTriggered: nav.openSettings("") }
+        settingsAction: SettingsActionItem { enabled: !historyImport.busy; onTriggered: nav.openSettings("") }
         actions: [
             ActionItem {
                 title: qsTr("Profil")
                 imageSource: "asset:///images/contacts_action.png"
-                enabled: nav.linked
+                enabled: nav.linked && !historyImport.busy
                 onTriggered: nav.openOwnProfile()
             },
             ActionItem {
                 title: qsTr("O aplikacji")
+                enabled: !historyImport.busy
                 imageSource: "asset:///images/help_action.png"
                 onTriggered: nav.openSettings("about")
             }
@@ -28,15 +50,33 @@ TabbedPane {
     }
 
     attachedObjects: [
+        HistoryTransferDialog { id: historyImport },
+        ComponentDefinition {
+            id: standardCover
+            ActiveFrame { counts: root.coverCounts; linked: nav.linked }
+        },
+        ComponentDefinition {
+            id: passportCover
+            PassportFrame { counts: root.coverCounts; linked: nav.linked }
+        },
         CallScreen {
             id: voiceCall
             person: nav.callScreenPerson
             avatarPath: person ? nav.avatarPath(person) : ""
             appBridge: bridge
             checkingAlert: nav.checkingCallAlert
+            phoneKeysEnabled: nav.foreground && !nav.callSheetClosing &&
+                (nav.checkingCallAlert || (nav.showVoiceCall && !nav.callMinimized && stage !== "ending"))
             stage: nav.callState && (!nav.checkingCallAlert || nav.callMatchesAlert) ? nav.callState.stage : ""
             durationText: nav.callDuration
-            onAnswered: if (!nav.callCommand) nav.callCommand = nav.callAction("answerCall")
+            onAnswered: {
+                if (nav.callCommand) return
+                var alert = nav.incomingCallAlert
+                nav.callCommand = nav.checkingCallAlert && alert
+                    ? bridge.request("answerCall", {owner:alert.owner, peer:alert.peer, token:alert.token})
+                    : nav.callAction("answerCall")
+                voiceCall.answering = !!nav.callCommand
+            }
             onHangup: nav.endVoiceCall()
             onMinimizeRequested: nav.minimizeVoiceCall()
             onMessageRequested: nav.messageDuringCall()
@@ -58,34 +98,37 @@ TabbedPane {
         id: chatsTab
         title: qsTr("Rozmowy")
         imageSource: "asset:///images/message.png"
-        content: NavigationPane {
+        content: ConversationPane {
             id: nav
-            property variant emojiTextStyle: emojiStyle.style
-            property variant session: ({state:"starting", owner:"", revision:0})
             property variant people: []
-            property variant activeChat: null
             property variant reusableChat: null
             property bool chatPopping: false
             property variant queuedChat: null
+            property variant chatStarts: []
             property string pollId
+            property variant recentPreviews: ({})
+            property int previewVersion: 0
+            property int contactsPreviewVersion: 0
+            property string contactsEpoch: ""
+            property real contactsCursor: 0
             property string contactsId
             property bool refreshContacts: false
+            property bool contactsDeferred: false
+            property bool deferContactList: !foreground || (!!activeChat && top === activeChat && activeChat.person && !activeChat.person.group)
+            onDeferContactListChanged: if (!deferContactList && contactsDeferred) loadContacts()
             property bool retryContacts: false
             property string linkId
             property string syncId
-            property string forwardId
-            property variant outgoing: []
-            property variant videoUploads: ({})
-            property bool videoSending: outgoing.some(function(item) { return item.pending && item.video })
             property string notifiedOwner
             property string notifiedPeer
             property variant incomingCallAlert: null
+            property bool missedStatusReply: false
+            property real contactsRetryAt: 0
             property string callAlertPoll
             property bool checkingCallAlert: !!incomingCallAlert &&
                 (!linked || incomingCallAlert.owner === session.owner)
             property string notice
             property bool linked: !!session.owner
-            property bool online: session.state === "online"
             property variant callState: null
             property bool callMatchesAlert: !!incomingCallAlert && !!callState && callState.inbound &&
                 callState.id === incomingCallAlert.token && callState.peer === incomingCallAlert.peer
@@ -109,7 +152,6 @@ TabbedPane {
             property variant callScreenPerson: incomingCallAlert && checkingCallAlert && !callMatchesAlert
                 ? personForCall(incomingCallAlert) : voicePerson
             property bool searching: false
-            property bool foreground: bridge.foreground
             property bool chatsVisible: root.activeTab === chatsTab
             peekEnabled: !top || !top.noPeek
             property variant avatars: ({})
@@ -123,17 +165,7 @@ TabbedPane {
             property string preferenceId
             property string cacheId
             property bool settingsReady: false
-            property string saveId
-            property variant enginePrefs: ({preview:true, alerts:true, autoPhoto:true, photoOnMobile:true, cacheMiB:64})
             property real cacheBytes: -1
-            property int cacheRevision: 0
-
-            function pushPage(page, kind) {
-                page.objectName = kind
-                page.callBannerController = nav
-                bridge.tracePage("push", page, count())
-                push(page)
-            }
 
             function personForCall(call) {
                 for (var i = 0; i < people.length; ++i)
@@ -202,17 +234,30 @@ TabbedPane {
             }
 
             function endVoiceCall() {
+                if (checkingCallAlert && incomingCallAlert) {
+                    var alert = incomingCallAlert
+                    callCommand = bridge.request("endCall", {owner:alert.owner, peer:alert.peer, token:alert.token})
+                    dismissedCall = alert.token
+                    incomingCallAlert = null
+                    syncVoiceScreen()
+                    return
+                }
                 if (callRequest) {
                     var pending = callRequest
                     if (callState && !callState.inbound)
                         callAction("endCall")
                     callRequest = ""
                     dialingPerson = null
-                    bridge.cancelCallTest(pending)
+                    bridge.cancelOpenRequest(pending)
                 } else if (callState && callState.inbound && callState.id !== dismissedCall) {
                     callCommand = callAction("endCall")
                     dismissedCall = callState.id
                 }
+            }
+
+            function beginFileImport(id) {
+                historyImport.fileRequest = id
+                poll()
             }
 
             function openSettings(section) {
@@ -229,7 +274,7 @@ TabbedPane {
             function openOwnProfile() {
                 root.activeTab = chatsTab
                 if (!linked || (top && top.own)) return
-                var profile = profileDef.createObject()
+                var profile = profileFactory.createObject()
                 if (!profile) return
                 profile.navigator = nav
                 profile.own = true
@@ -255,18 +300,39 @@ TabbedPane {
 
             function poll() {
                 if (pollId) return
-                var args = linked ? {owner:session.owner, visible:foreground, peer:chatsVisible && top && top.peer ? top.peer : ""} : {}
+                var args = {cover:!foreground, owner:session.owner || "", visible:foreground,
+                    peer:chatsVisible && top && top.peer ? top.peer : "",
+                    callsVisible:root.activeTab === callsTab && callsNav.top === history}
                 pollId = bridge.request("status", args)
                 if (incomingCallAlert) callAlertPoll = pollId
             }
 
+            function rememberPreview(peer, message) {
+                if (!message || message.groupEvents) return
+                var previous = recentPreviews[peer]
+                var at = message.displayAt || message.sent
+                if (previous && (previous.message.displayAt || previous.message.sent) > at) return
+                // Retain only preview fields, never the full message or its attachments.
+                var summary = {sent:at, text:(message.text || "").slice(0,160), own:!!message.own,
+                    path:!!message.path || !!(message.files && message.files.length),
+                    call:message.call || null, delivery:message.delivery || 0}
+                if (previous && JSON.stringify(previous.message) === JSON.stringify(summary)) return
+                recentPreviews = Format.withEntry(recentPreviews, peer, {version:++previewVersion, message:summary})
+            }
+
             function loadContacts() {
-                if (!linked) return
+                if (historyImport.busy || !linked || (retryContacts && Date.now() < contactsRetryAt)) return
+                if (deferContactList && people.length && !notifiedPeer) {
+                    contactsDeferred = true
+                    return
+                }
+                contactsDeferred = false
                 if (contactsId) {
                     refreshContacts = true
                     return
                 }
-                contactsId = bridge.request("contacts", {owner:session.owner})
+                contactsPreviewVersion = previewVersion
+                contactsId = bridge.request("contacts", {owner:session.owner, incremental:true, epoch:notifiedPeer ? "" : contactsEpoch, cursor:contactsCursor})
             }
 
             function openContacts() {
@@ -275,6 +341,22 @@ TabbedPane {
                 page.navigator = nav
                 pushPage(page, "contacts")
                 page.focusSearch()
+            }
+
+            function cachedChatStart(peer) {
+                if (session.revision < 0) return undefined
+                for (var i = 0; i < chatStarts.length; ++i) {
+                    var entry = chatStarts[i]
+                    if (entry.peer === peer && entry.revision === session.revision)
+                        return entry.messages
+                }
+                return undefined
+            }
+
+            function rememberChatStart(peer, revision, messages) {
+                if (!linked || revision < 0 || revision !== session.revision) return
+                var recent = chatStarts.filter(function(entry) { return entry.peer !== peer && entry.revision === revision })
+                chatStarts = [{peer:peer, revision:revision, messages:messages.slice(0, 50)}].concat(recent.slice(0, 5))
             }
 
             function openChat(person, picker) {
@@ -290,8 +372,9 @@ TabbedPane {
                 }
                 var page = reusableChat
                 bridge.tracePage("chat-open", page, count())
+                var initial = cachedChatStart(person.peer)
                 activeChat = page
-                page.open(nav, person)
+                page.open(nav, person, initial)
                 pushPage(page, "chat")
                 page.focusComposer()
                 if (picker && remove(picker)) retirePage(picker)
@@ -304,141 +387,6 @@ TabbedPane {
                 queuedChat = null
                 if (pending && pending.owner === session.owner)
                     openChat(pending.person, pending.picker && indexOf(pending.picker) >= 0 ? pending.picker : null)
-            }
-
-            function openForward(chatPage, item) {
-                var page = contactsDef.createObject()
-                if (!page) return
-                page.navigator = nav
-                page.forwardItem = item
-                page.forwardPeer = chatPage.peer
-                pushPage(page, "forward")
-                page.focusSearch()
-            }
-
-            function forward(item, source, destination) {
-                if (forwardId || !online) return
-                forwardId = bridge.request("forward", {owner:session.owner, peer:source,
-                    message:item.message, destination:destination.peer})
-            }
-
-            function sendMessage(request, quoted) {
-                var message = bridge.queueMessage(request)
-                outgoing = outgoing.concat([{
-                    request: message.id, peer: request.peer, own: true, queued: true, pending: true,
-                    sent: Number(message.sent), text: request.text, path: request.path, quoted: quoted,
-                    video: request.videoCompression === "compress" || request.videoCompression === "original",
-                    quote: quoted ? {own: quoted.own, text: quoted.original || quoted.name} : null
-                }])
-            }
-
-            function clearConfirmedSends(peer, messages) {
-                var remaining = outgoing.filter(function(item) {
-                    return item.peer !== peer || item.pending || !Format.hasOutgoing(messages, item.sent)
-                })
-                if (remaining.length !== outgoing.length) outgoing = remaining
-            }
-
-            function uploadProgress(id, update) {
-                if (outgoing.some(function(item) { return item.request === id && item.pending }))
-                    videoUploads = Format.withEntry(videoUploads, id, update)
-            }
-
-            function sendResult(id, data, error) {
-                var originalVideo = videoUploads[id] && videoUploads[id].stage === "uploadingOriginal"
-                if (videoUploads[id]) {
-                    var uploads = Format.withEntry(videoUploads, id, null)
-                    delete uploads[id]
-                    videoUploads = uploads
-                }
-                for (var i = 0; i < outgoing.length; ++i) {
-                    var item = outgoing[i]
-                    if (item.request !== id) continue
-                    var next = outgoing.slice()
-                    if (error) next.splice(i, 1)
-                    else {
-                        next[i] = Format.withEntry(item, "pending", false)
-                        if (data > 0) next[i].sent = Number(data)
-                    }
-                    outgoing = next
-                    if (activeChat && activeChat.peer === item.peer)
-                        activeChat.sentMessage(item, error, !!(error && data && data.cancelled))
-                    if (error) showNotice(error)
-                    else if (originalVideo) showNotice(qsTr("Wysłano film w oryginalnym rozmiarze."))
-                    break
-                }
-            }
-
-            function showVideo(data, item, chatPage) {
-                var viewer = videoDef.createObject()
-                if (!viewer) return
-                viewer.navigator = nav
-                viewer.chat = chatPage
-                viewer.item = item
-                viewer.path = data.path
-                var poster = chatPage.videoPosters[item.video] || data.poster
-                viewer.posterImage = poster ? bridge.preview(poster, 720, false) : null
-                viewer.needsPoster = !viewer.posterImage || !!data.provisional
-                if (item.ratio > 0) viewer.ratio = item.ratio
-                pushPage(viewer, "video")
-            }
-
-            function showPhoto(path, item, chatPage) {
-                var viewer = photoDef.createObject()
-                if (!viewer) return
-                viewer.path = path
-                if (item && chatPage) viewer.setAttachment(item, chatPage)
-                pushPage(viewer, "photo")
-            }
-
-            function saveAttachment(owner, peer, item) {
-                if (!item || !item.file || owner !== session.owner) return
-                if (saveId) {
-                    showNotice(qsTr("Zapisywanie załącznika…"))
-                    return
-                }
-                saveId = bridge.request("download", {owner:owner, peer:peer, attachment:item.file})
-            }
-
-            function currentGroup(person) {
-                if (!person || !person.group) return person
-                for (var i = 0; i < people.length; ++i)
-                    if (people[i].peer === person.peer) return people[i]
-                return person
-            }
-
-            function groupChanged(group) {
-                if (!group || !group.peer) return
-                if (activeChat && activeChat.peer === group.peer) {
-                    var contact = Format.withEntry(activeChat.person, "name", group.name)
-                    contact.avatar = group.avatar || ""
-                    contact.groupState = group.state
-                    contact.groupAdmin = !!group.admin
-                    activeChat.person = contact
-                }
-                loadContacts()
-            }
-
-            function openGroupPicker(profile) {
-                var picker = groupPickerDef.createObject()
-                if (!picker) return
-                picker.navigator = nav
-                picker.creating = !profile
-                if (profile) {
-                    var excluded = {}
-                    var members = profile.group.members || []
-                    for (var i = 0; i < members.length; ++i) excluded[members[i].peer] = true
-                    picker.excluded = excluded
-                }
-                picker.ready.connect(function(name, members) {
-                    if (profile) {
-                        profile.request("groupChange", {key:"invite", members:members})
-                        nav.pop()
-                    } else {
-                        picker.requestId = bridge.request("groupCreate", {owner:nav.session.owner,text:name,members:members})
-                    }
-                })
-                pushPage(picker, "group-picker")
             }
 
             function openGroupJoin(link) {
@@ -461,44 +409,6 @@ TabbedPane {
                     if (activeChat) { clearPages(); picker = null }
                     openChat(contact,picker)
                 }
-            }
-
-            function openGroupPoll(peer, messageId) {
-                var poll = groupPollDef.createObject()
-                if (!poll) return
-                poll.navigator = nav
-                poll.peer = peer
-                poll.messageId = messageId || 0
-                pushPage(poll, "group-poll")
-                if (messageId) poll.request("groupPollInfo", {})
-            }
-
-            function openProfile(person) {
-                if (!person) return
-                if (person.group) {
-                    var group = groupProfileDef.createObject()
-                    if (!group) return
-                    group.navigator = nav
-                    group.person = person
-                    pushPage(group, "group-profile")
-                    group.refresh()
-                    return
-                }
-                var profile = profileDef.createObject()
-                if (!profile) return
-                profile.navigator = nav
-                profile.person = person
-                pushPage(profile, "profile")
-                queueAvatars([person])
-            }
-
-            function openSafety(person) {
-                var page = safetyDef.createObject()
-                if (!page) return
-                page.navigator = nav
-                page.person = person
-                pushPage(page, "safety")
-                page.request("safety")
             }
 
             function queueNotification(owner, peer) {
@@ -539,7 +449,7 @@ TabbedPane {
             }
 
             function openNotifiedChat() {
-                if (!linked || !notifiedPeer) return false
+                if (historyImport.busy || !linked || !notifiedPeer) return false
                 if (notifiedOwner !== session.owner) {
                     notifiedPeer = ""
                     return true
@@ -594,7 +504,10 @@ TabbedPane {
 
             function draftWasSent(owner, peer) {
                 if (activeChat) activeChat.draftWasSent(owner, peer)
-                if (owner === session.owner && top === home) inbox.fill()
+            }
+
+            function draftChanged(owner, peer) {
+                if (inbox) inbox.updateDraft(owner, peer)
             }
 
             function avatarPath(person) {
@@ -612,15 +525,19 @@ TabbedPane {
 
             function nextAvatar() {
                 if (avatarId || !online || !foreground) return
-                var queue = avatarQueue
+                var queue = avatarQueue.slice()
+                var now = Date.now()
                 while (queue.length) {
                     var person = queue.shift()
-                    if (!person.peer || person.group || checkedAvatars[person.peer] > Date.now()) continue
+                    if (!person.peer || person.group || checkedAvatars[person.peer] > now) continue
+                    // Qt 4 can return a copy of a variant. Assign both properties to persist the changes.
+                    avatarQueue = queue
                     avatarPeer = person.peer
-                    checkedAvatars[person.peer] = Date.now() + 300000
+                    checkedAvatars = Format.withEntry(checkedAvatars, avatarPeer, now + 300000)
                     avatarId = bridge.request("avatar", {owner:session.owner, peer:avatarPeer})
                     return
                 }
+                if (avatarQueue.length) avatarQueue = []
             }
 
             onForegroundChanged: {
@@ -628,7 +545,8 @@ TabbedPane {
                 if (timer && timer.active) {
                     poll()
                     if (foreground) {
-                        loadContacts()
+                        if (top === home && inbox) inbox.fill()
+                        if (!contactsId) loadContacts()
                         nextAvatar()
                     }
                 }
@@ -638,28 +556,14 @@ TabbedPane {
                 if (online && !syncId) syncId = bridge.request("sync", {owner:session.owner})
             }
 
-            function showSystemVideoError() {
-                showNotice(qsTr("BlackBerry nie otworzył filmu w odtwarzaczu systemowym."))
-            }
-
-            function showWebLinkError() {
-                showNotice(qsTr("Nie udało się otworzyć linku."))
-            }
-
-            function showNotice(text) {
-                toast.body = text
-                toast.show()
-            }
-
             function result(id, op, data, error) {
-                if (id === saveId) {
-                    saveId = ""
-                    if (error) showNotice(error)
-                    else if (data && data.folder === "photos") showNotice(qsTr("Zapisano w albumie SignalBerry: %1").arg(data.name))
-                    else if (data && data.folder === "downloads") showNotice(qsTr("Zapisano w Pobranych: %1").arg(data.name))
-                    else showNotice(qsTr("Zapisano plik."))
-                    return
+                if (op === "groupsInCommon") { deliverCommonGroups(id, data, error); return }
+                if (id && id === historyImport.fileRequest) {
+                    historyImport.fileRequest = ""
+                    if (!error && data && !historyImport.busy) loadContacts()
+                    poll()
                 }
+                if (resultSave(id, data, error)) return
                 if (op === "groupCreate") {
                     loadContacts()
                     if (!top || top.objectName !== "group-picker" || top.requestId !== id) return
@@ -682,6 +586,7 @@ TabbedPane {
                         voiceCall.answering = false
                         showNotice(error)
                     }
+                    poll()
                 } else if (id === pollId) {
                     pollId = ""
                     // The status request must have been sent after this alert was opened.
@@ -691,12 +596,19 @@ TabbedPane {
                     }
                     var prev = session
                     if (error) {
-                        if (session.owner) session = {owner:session.owner, revision:-1, state:"offline",
-                            readReceipts:prev.readReceipts}
+                        // A busy UI or service can miss one poll while Hub delivery continues.
+                        if (prev.pid && !missedStatusReply) {
+                            missedStatusReply = true
+                            return
+                        }
+                        if (session.owner) serviceTimedOut()
                         else session = {state:"starting"}
                         notice = error
                         return
                     }
+                    missedStatusReply = false
+                    var importWasBusy = historyImport.busy
+                    historyImport.update(data)
                     if (!preferenceId && id !== stalePrefsPoll && data.preferences) {
                         var prefs = data.preferences
                         if (!settingsReady || prefs.preview !== enginePrefs.preview || prefs.alerts !== enginePrefs.alerts ||
@@ -706,6 +618,11 @@ TabbedPane {
                         settingsReady = true
                     }
                     var ownerChanged = (data.owner || "") !== (prev.owner || "")
+                    var serviceChanged = data.pid !== prev.pid || data.timelineEpoch !== prev.timelineEpoch
+                    if (ownerChanged || serviceChanged) {
+                        chatStarts = []
+                    }
+                    if (data.cover || ownerChanged) root.coverCounts = data.cover || ({})
                     if (ownerChanged) {
                         root.activeTab = chatsTab
                     while (callsNav.count() > 1) {
@@ -713,12 +630,16 @@ TabbedPane {
                         if (!callsNav.remove(picker)) break
                         bridge.retirePage(picker)
                     }
+                        recentPreviews = ({})
                         people = []
                         outgoing = []
                         videoUploads = ({})
                         contactsId = ""
+                        contactsEpoch = ""
+                        contactsCursor = 0
                         refreshContacts = false
                         retryContacts = false
+                        contactsDeferred = false
                         syncId = ""
                         profileId = ""
                         avatarId = ""
@@ -730,12 +651,16 @@ TabbedPane {
                         queuedChat = null
                         clearPages()
                     }
-                    if (data.state !== prev.state || ownerChanged || data.revision !== prev.revision ||
-                            data.qr !== prev.qr || data.notice !== prev.notice ||
+                    if (data.syncStoreFailures && data.syncStoreFailures !== prev.syncStoreFailures)
+                        showNotice(qsTr("Wiadomość wysłana. Nie udało się zapisać kopii dla Twoich urządzeń. Sprawdź wolne miejsce."))
+                    if (data.syncStoreFailures !== prev.syncStoreFailures || data.state !== prev.state || ownerChanged || serviceChanged || data.revision !== prev.revision ||
+                            data.chatPeer !== prev.chatPeer || data.chatRevision !== prev.chatRevision || data.syncDelayed !== prev.syncDelayed || data.qr !== prev.qr || data.notice !== prev.notice ||
                             data.callTest !== prev.callTest ||
-                            data.catchingUp !== prev.catchingUp ||
+                            data.catchingUp !== prev.catchingUp || data.historyTransfer !== prev.historyTransfer ||
                             data.readReceipts !== prev.readReceipts ||
                             data.attachmentLimit !== prev.attachmentLimit) session = data
+                    if (activeChat && !historyImport.busy && data.chatPeer === activeChat.peer)
+                        activeChat.catchUp(data.timelineEpoch, data.chatRevision || 0)
                     var nextCall = data.call || null
                     if (nextCall && nextCall.inbound && (!callState || callState.id !== nextCall.id))
                         voiceCall.reset()
@@ -745,8 +670,8 @@ TabbedPane {
                         dismissedPreviewCall = ""
                         if (!callRequest) minimizedCall = ""
                     }
-                    if (prev.state === "starting" || prev.revision === -1 || ownerChanged) notice = ""
-                    if (data.owner && (ownerChanged || data.revision !== prev.revision ||
+                    if (prev.state === "starting" || prev.state === "serviceUnavailable" || prev.revision === -1 || ownerChanged) notice = ""
+                    if (data.owner && ((importWasBusy && !historyImport.busy) || ownerChanged || serviceChanged || data.revision !== prev.revision ||
                             (data.state === "online" && prev.state !== "online") || (retryContacts && !contactsId)))
                         loadContacts()
                     resolveCallNotification()
@@ -783,11 +708,24 @@ TabbedPane {
                     if (error) {
                         if (!retryContacts) showNotice(error)
                         retryContacts = true
+                        contactsRetryAt = Date.now() + 5000
                         refreshContacts = false
                         return
                     }
                     retryContacts = false
-                    people = data || []
+                    var batch = data && data.epoch ? data : null
+                    if (batch) {
+                        contactsEpoch = batch.epoch
+                        contactsCursor = batch.revision
+                    }
+                    if (!batch || !batch.delta) people = batch ? (batch.people || []) : (data || [])
+                    else if (batch.peers && batch.peers.length) people = Format.mergeContactChanges(people, batch.people || [], batch.peers)
+                    var retained = {}
+                    for (var peerKey in recentPreviews)
+                        if (recentPreviews[peerKey].version > contactsPreviewVersion ||
+                                (batch && batch.delta && (!batch.peers || batch.peers.indexOf(peerKey) < 0)))
+                            retained[peerKey] = recentPreviews[peerKey]
+                    recentPreviews = retained
                     if (activeChat && activeChat.person && activeChat.person.group) {
                         var group = currentGroup(activeChat.person)
                         var previous = activeChat.person
@@ -805,7 +743,8 @@ TabbedPane {
                     }
                 } else if (id === avatarId) {
                     avatarId = ""
-                    if (!error) avatars = Format.withEntry(avatars, avatarPeer, data || "")
+                    if (!error && avatars[avatarPeer] !== (data || ""))
+                        avatars = Format.withEntry(avatars, avatarPeer, data || "")
                     nextAvatar()
                 } else if (id === linkId) {
                     linkId = ""
@@ -826,7 +765,16 @@ TabbedPane {
                         loadContacts()
                     }
                 } else if (op === "send") {
+                    if (!error) {
+                        for (var ix = 0; ix < outgoing.length; ++ix) {
+                            if (outgoing[ix].request === id) {
+                                rememberPreview(outgoing[ix].peer, Format.withEntry(outgoing[ix], "sent", Number(data) || outgoing[ix].sent))
+                                break
+                            }
+                        }
+                    }
                     sendResult(id, data, error)
+                    if (!error) poll()
                 } else if (op.indexOf("safety") === 0 && top && top.safetyResult) {
                     top.safetyResult(id, data, error)
                 } else if (activeChat) {
@@ -835,11 +783,13 @@ TabbedPane {
             }
 
             onCreationCompleted: {
+                bridge.timelineChanged.connect(nav.timelineNotice)
                 bridge.result.connect(nav.result)
                 bridge.uploadProgress.connect(nav.uploadProgress)
                 bridge.notificationOpened.connect(nav.queueNotification)
                 bridge.callNotificationOpened.connect(nav.queueCallNotification)
                 appSettings.languageChanged.connect(nav.refreshHubActions)
+                bridge.draftChanged.connect(nav.draftChanged)
                 bridge.draftSent.connect(nav.draftWasSent)
                 bridge.systemVideoError.connect(nav.showSystemVideoError)
                 bridge.webLinkError.connect(nav.showWebLinkError)
@@ -850,7 +800,9 @@ TabbedPane {
                 closePoppedChat()
                 bridge.tracePage("top", top || null, count())
                 if (timer && timer.active) poll()
-                if (top === home && inbox) inbox.fill()
+                if (top === home && inbox) {
+                    inbox.fill()
+                }
             }
             onPushTransitionEnded: {
                 bridge.tracePage("pushed", page || null, count())
@@ -864,29 +816,13 @@ TabbedPane {
             }
 
             attachedObjects: [
-                TextStyleDefinition {
-                    id: emojiStyle
-                    fontFamily: "sans-serif, SBEmoji"
-                    rules: FontFaceRule {
-                        source: "asset:///fonts/SignalBerryEmoji.ttf"
-                        fontFamily: "SBEmoji"
-                    }
-                },
-                PollTimer { id: timer; interval: 2000; onTimeout: nav.poll() },
+                PollTimer { id: timer; interval: historyImport.busy ? 650 : 2000; onTimeout: nav.poll() },
                 PollTimer { id: callClock; interval: 1000; onTimeout: nav.callNow = Date.now() },
                 PollTimer { id: resumeChat; singleShot: true; interval: 0; onTimeout: nav.openQueuedChat() },
                 ComponentDefinition { id: settingsDef; source: "Settings.qml" },
                 ComponentDefinition { id: chatDef; source: "Chat.qml" },
-                ComponentDefinition { id: videoDef; source: "VideoViewer.qml" },
-                ComponentDefinition { id: photoDef; source: "PhotoViewer.qml" },
-                ComponentDefinition { id: profileDef; source: "ContactProfile.qml" },
-                ComponentDefinition { id: groupProfileDef; source: "GroupProfile.qml" },
-                ComponentDefinition { id: groupPickerDef; source: "GroupPicker.qml" },
                 ComponentDefinition { id: groupJoinDef; source: "GroupJoin.qml" },
-                ComponentDefinition { id: groupPollDef; source: "GroupPoll.qml" },
-                ComponentDefinition { id: safetyDef; source: "SafetyNumber.qml" },
-                ComponentDefinition { id: contactsDef; source: "Contacts.qml" },
-                SystemToast { id: toast }
+                ComponentDefinition { id: contactsDef; source: "Contacts.qml" }
             ]
 
             CallPage {
@@ -895,7 +831,11 @@ TabbedPane {
                 objectName: "conversations"
                 actionBarVisibility: nav.linked ? ChromeVisibility.Visible : ChromeVisibility.Hidden
                 titleBar: TitleBar {
-                    title: !nav.linked ? "SignalBerry" : nav.online ? qsTr("Rozmowy") : qsTr("Łączenie…")
+                    title: !nav.linked ? "SignalBerry" : nav.session.state === "serviceUnavailable" ? nav.waitingForService : !nav.online ? qsTr("Łączenie…")
+                        : nav.session.historyTransfer === "waiting" ? qsTr("Oczekiwanie na historię…")
+                        : nav.session.historyTransfer === "importing" ? qsTr("Importowanie historii…")
+                        : nav.session.syncDelayed ? qsTr("Oczekiwanie na synchronizację urządzeń…")
+                        : qsTr("Rozmowy")
                     scrollBehavior: TitleBarScrollBehavior.Sticky
                 }
 
@@ -954,6 +894,7 @@ TabbedPane {
                     layout: DockLayout {}
 
                     LinkPanel {
+                        id: linkPanel
                         visible: !nav.linked
                         state: nav.session.state || "starting"
                         code: nav.session.qr || ""
@@ -965,7 +906,7 @@ TabbedPane {
                         }
                         onLinkRequested: {
                             nav.notice = ""
-                            nav.linkId = bridge.request("link", {})
+                            nav.linkId = bridge.request("link", {full:linkPanel.transferHistory})
                         }
                     }
 
@@ -973,6 +914,11 @@ TabbedPane {
                         visible: nav.linked
                         horizontalAlignment: HorizontalAlignment.Fill
                         verticalAlignment: VerticalAlignment.Fill
+                        Label {
+                            visible: nav.session.historyTransfer === "failed"
+                            multiline: true
+                            text: qsTr("Transfer historii nie został ukończony.")
+                        }
 
                         SearchField {
                             id: search
@@ -990,7 +936,7 @@ TabbedPane {
                                 id: inbox
                                 horizontalAlignment: HorizontalAlignment.Fill
                                 verticalAlignment: VerticalAlignment.Fill
-                                people: nav.people
+                                people: Format.inboxPeople(nav.people, nav.recentPreviews, nav.outgoing)
                                 navigator: nav
                                 draftOwner: nav.session.owner || ""
                                 query: search.query
@@ -1041,6 +987,7 @@ TabbedPane {
             onPopTransitionEnded: if (page) bridge.retirePage(page)
 
             CallsPage {
+                id: history
                 navigator: nav
                 callBannerController: nav
                 active: root.activeTab === callsTab

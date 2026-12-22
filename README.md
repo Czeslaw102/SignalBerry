@@ -4,17 +4,19 @@ SignalBerry is an independent, native Signal linked-device client for BlackBerry
 
 Installation, QR linking, contact sync, text messages, attachments, and Hub integration have been exercised on physical BlackBerry hardware.
 
-This README describes source version **0.4.96**. The corresponding development BAR, **0.4.96.106**, was built with experimental one-to-one voice calls enabled.
+Release **0.4.96.135** improves live updates in open chats and Hub cards, especially for accounts with long message histories. [Release notes](RELEASE_NOTES_0.4.96.135.md)
 
 ## Features
 
 - **Link by QR code.** Add the BlackBerry under **Linked Devices** in the official Signal app on your primary phone. SignalBerry saves the linked session locally and reuses it when reopened.
-- **Individual chats.** Sync contacts from your Signal account and start searching as soon as you open the contact picker. The chat menu searches local history and lists active pins. The chat loads older messages as you scroll.
+- **Individual chats.** Sync contacts from your Signal account and start searching as soon as you open the contact picker. The chat menu searches local history and lists active pins. The chat loads older messages as you scroll. Open a contact’s profile to see the groups you both belong to. Select a group to open its profile.
 - **Group chats.** Create a group, review or accept invitations, join via a Signal link, and send text, photos, and other attachments. The group profile supports editing the name, description, and photo, member invitations and approvals, admin roles, removal and blocking, group permissions, and a shareable link or QR code. Group conversations support mentions, polls, and admin message deletion. The timeline shows membership and settings changes received by the client. In group chats and on the conversation list, the delivery and read indicators advance when the first recipient confirms that stage. Open **Message info** on a message you sent to see the available confirmations and times for each recipient. [Signal group chat features](https://support.signal.org/hc/en-us/articles/360007319331-Group-chats) · [Signal read receipts](https://support.signal.org/hc/en-us/articles/360007059812-Read-Receipts)
 - **Links.** Tap a web link in a chat to open it. Under **Settings → Chats**, choose separate apps for regular links and YouTube video links. YouTube videos use Tube by default when available. The BlackBerry Browser handles links when the chosen app is unavailable.
-- **Message status and actions.** Outgoing text appears immediately with a pending indicator. The chat and conversation list show sent, delivered, and read indicators as confirmations arrive. Message info shows the send time, the incoming receive time and the times this client recorded outgoing confirmations, where available. Read receipts follow the account's privacy setting. Message actions also include quoting, forwarding, reacting, pinning, editing, and deleting where applicable.
+- **Message status and actions.** Outgoing text appears immediately with a pending indicator. The chat and conversation list show sent, delivered, and read indicators as confirmations arrive. Press **I** in the selected message’s action menu to open **Message info**. It shows the send time, the incoming receive time and the times this client recorded outgoing confirmations, where available. Read receipts follow the account's privacy setting. Message actions also include quoting, forwarding, reacting, pinning, editing, and deleting where applicable.
 - **Attachments.** Send photos, videos, audio files, and documents up to Signal's current upload limit. SignalBerry calculates the largest original file that fits after padding and encryption. It uses a 200 MiB encrypted limit until it receives Signal's configuration. Open photo thumbnails in a zoomable viewer and play supported videos from the chat. Videos show compression progress and uploaded MB. You can cancel an active video transfer from the chat. Closing the UI cancels the transfer. Attachments can also be saved to shared storage.
-- **BlackBerry Hub.** SignalBerry has its own Hub tab with contact names, optional message previews, and missed-call entries. Tap a message or missed call to open its conversation. Use **Select More** to mark several entries as read or unread, or remove their notifications. **Mark Prior Read** applies to entries up to the selected date. Marking an item as unread changes its local Hub state. Deleting a Hub entry removes its notification from the Hub. The action labels follow the app language.
+- **BlackBerry Hub.** SignalBerry has its own Hub tab with contact names, optional message previews, and missed-call entries. Tap a message or missed call to open the conversation in a card inside the Hub. Use the chat menu to open it in the full app. Ringing calls open the app's answer screen. Use **Select More** to mark several entries as read or unread, or remove their notifications. **Mark Prior Read** applies to entries up to the selected date. Marking an item as unread changes its local Hub state. Deleting a Hub entry removes its notification from the Hub. The action labels follow the app language.
+- **Active Frame.** The minimized app shows unread messages and missed calls. Opening the Calls tab clears the missed-call counter on the frame. The BlackBerry Passport has both full and compact covers.
+- **Voice messages.** Tap the microphone in an empty composer, then send or discard the recording. Notes are sent as AAC with Signal's voice-message flag and follow the attachment size limit. Play and seek through notes in the chat using the waveform. Playback downloads the note on demand and keeps a playable copy in the private media cache. [HyperBerry recorder and player](https://github.com/zsavajji/hyperberry/tree/6925e8d96c2b4c59f4847d0ab7ade158ef577650/app/assets)
 - **Voice calls.** The [experimental build](#experimental-voice-calls) supports incoming and outgoing one-to-one calls, a local call history, and a collapsible call screen. You can use other parts of the app during a call.
 - **Cascades interface.** The emoji picker remembers frequently used emoji. Unsent drafts are saved per conversation, and Enter-to-send is configurable. Settings also include theme, text size, 12- or 24-hour time, and English or Polish.
 
@@ -24,13 +26,13 @@ Compression tries the hardware codec first for compatible H.264 MP4 and MOV file
 
 The software encoder uses ARM NEON acceleration on supported devices and scales to fit within 640 × 360 in Standard or 854 × 480 in High. SignalBerry preserves orientation and copies AAC audio or converts supported audio formats to AAC. If the software H.264 process crashes, SignalBerry retries with MPEG-4 Simple Profile within the same time limit. The app uses the compressed MP4 when it is at least 10% smaller and fits the upload limit. The chat shows how many MB have been transferred and the total file size.
 
-SignalBerry starts collecting chat history after linking. Current limitations include group calls, video calls, primary account registration, pre-link history import, view-once media, and disappearing messages. Sending is disabled in a conversation when SignalBerry detects an active disappearing-message timer.
+When linking by QR, you can request chat history from the primary phone. SignalBerry shows download, verification, import and save progress before opening the chat list. Current limitations include group calls, video calls, primary account registration, view-once media, and disappearing messages. Sending is disabled in a conversation when SignalBerry detects an active disappearing-message timer.
 
 ## Install and link
 
 1. Install the ARMv7 BAR with a BlackBerry 10 deployment workflow that supports your device and package. For an upgrade, keep the same package identity and use a higher package version to retain the existing session and history.
-2. Open SignalBerry and select **Show QR code**.
-3. On your primary phone, open **Signal → Settings → Linked Devices**. Add a device, scan the code shown on the BlackBerry, and confirm.
+2. Open SignalBerry. To import earlier chats, select **Transfer message history** before choosing **Show QR code**.
+3. On your primary phone, open **Signal → Settings → Linked Devices**. Add a device, scan the code shown on the BlackBerry, and confirm. If you requested history, choose the transfer option on the primary phone too.
 4. Wait for contact sync, then choose **New chat** or open an existing conversation. You can request a fresh contact sync under **Settings → Account**.
 
 English is the default language. Swipe down from the top edge to open the app menu, then choose **Settings → Appearance → App language** to switch to Polish. Close and reopen SignalBerry to apply the language change.
@@ -49,6 +51,10 @@ To verify a contact's identity, tap the chat header and open **Safety number**. 
 The UI and service exchange newline-delimited JSON over a Unix domain socket in the private app sandbox. The Go process is the only process that opens the SQLite store. Signal traffic is end-to-end encrypted, while local message history is stored in readable form inside the app sandbox. Cached media and drafts also stay in app storage. Saving a photo puts it in **Photos → SignalBerry** (`shared/photos/SignalBerry`). BlackBerry 10 shows this folder as an album in Pictures after the first photo is saved. Other attachments and exported logs go to **Downloads**. Saving the same attachment again adds a number to the new filename.
 
 ### Startup and background reception
+
+On the first launch after upgrading from 0.4.96.133 or earlier, the service builds conversation previews and unread counts from the existing local history. Subsequent message changes update these summaries in the same database transaction. The linked session and chat history carry over with an in-place upgrade.
+
+The main window and the Hub card each subscribe to local change notifications. An open chat requests the messages affected by a change. After a service restart or a gap in notifications, the UI can reload a recent page and fetch older entries as you scroll.
 
 When SignalBerry opens, the UI first connects to the local service. If the service is absent, the UI asks BlackBerry's Invocation Framework to start `org.signalberry.client.service`. If that fails, the UI can launch the bundled `signalberryd` as a child process. The fallback process exits when the UI closes. A single-instance lock keeps the two launch paths from running competing services.
 
@@ -146,17 +152,19 @@ To run the host service with persistent state, pass dedicated private and shared
 
 ## Experimental voice calls
 
-The experimental BAR supports incoming and outgoing voice calls in one-to-one chats with Signal users. Use the phone button in a chat to start a call. An incoming call shows the caller's name and a slider to answer or decline. When the app is in the background and the display is active and unlocked, BB10 can show a tappable banner. On the lock screen, the call appears as an alert in the SignalBerry account. Tap either alert to open the call screen directly while the phone is ringing. An alert for a missed call opens the conversation, where the missed call also appears in the timeline. The BB10 phone profile controls the ringtone and vibration.
+The experimental BAR supports incoming and outgoing voice calls in one-to-one chats with Signal users. Use the phone button in a chat to start a call. An incoming call shows the caller's name and a slider to answer or decline. On the BlackBerry Classic call screen, the green phone key answers and the red key declines or ends the call. When the app is in the background and the display is active and unlocked, BB10 can show a tappable banner. On the lock screen, the call appears as an alert in the SignalBerry account. Tap either alert to open the call screen directly while the phone is ringing. An alert for a missed call opens the conversation, where the missed call also appears in the timeline. The BB10 phone profile controls the ringtone and vibration.
 
 Tap the round minimize button to keep using SignalBerry during a call. A bar at the top of the app shows who is calling or the name and elapsed time of the active call. Tap the bar to return to the full call screen. The message button on the incoming-call screen opens the caller's chat while the phone continues ringing.
+
+Outgoing microphone audio on voice calls always uses noise reduction and gain boost. Noise reduction uses fixed-point SpeexDSP at the microphone's 16 kHz sample rate. Boost adds up to 6 dB with a peak limiter. [SpeexDSP 1.2.1 release](https://lists.xiph.org/pipermail/speex-dev/2022-July/008662.html) · [SpeexDSP license](app/assets/SpeexDSP-LICENSE.txt)
 
 Use the native side menu to switch between **Chats** and **Calls**. **Calls** lists the direction, time, outcome and duration of calls recorded by SignalBerry. Select an entry to open its conversation or use **New call** to call a contact. The same entries appear in the chat timeline. Call history is stored locally from the first call handled by this version. [HyperBerry side menu](https://github.com/zsavajji/hyperberry/blob/47635308a4b3ad58bac0766651f0e9b1e8bc2947/app/assets/main.qml)
 
 The linked device exchanges RingRTC V4 signalling and establishes an ICE path through a Signal TURN relay. After acceptance, a BB10 helper opens the microphone and earpiece using the same PCM and audio routing interfaces as HyperBerry. The helper encodes and decodes Opus while the engine protects the packets with SRTP. [RingRTC calling protocol](https://github.com/signalapp/ringrtc/blob/v2.74.0/src/rust/src/core/connection.rs) · [Pion ICE](https://github.com/pion/ice/tree/v4.4.8) · [Pion SRTP](https://github.com/pion/srtp/tree/v3.0.5)
 
-For troubleshooting, enable **Collect diagnostic logs** in **Data and storage**, repeat the test, then use **Export logs** from the conversation list menu. The report in Downloads includes the network and audio measurements listed under [Diagnostics](#diagnostics). Call diagnostics omit credentials, IP addresses, and contact identifiers.
+For troubleshooting, enable **Collect diagnostic logs** in **Settings → Data and storage** before starting a test call. After the call, use **Export logs** from the conversation list menu. The Downloads report links signalling, network, and audio events by a local call number. Microphone logs show the requested and applied effects, levels before and after each stage, peaks, clipping, limiter activity, and processing time. Call diagnostics contain measurements and timing. Audio samples, credentials, IP addresses, and contact identifiers are excluded.
 
-For a BAR with calls, use the environment and the video helper and UI commands from [Compile and package](#compile-and-package). Then build the call engine and audio helper and package them with the commands below. The engine builds apply the sent-message sync, group management, and reconnect patches to a temporary copy of the pinned `mautrix-signal` module. The experimental script also applies the call signalling patch.
+For a BAR with calls, use the environment and the video helper and UI commands from [Compile and package](#compile-and-package). Then build the call engine and audio helper and package them with the commands below. The engine builds apply the messaging, group management, reconnect, history transfer and sent-message retry patches to a temporary copy of the pinned `mautrix-signal` module. The experimental script also applies the call signalling patch.
 
 ```sh
 ./scripts/build-call-probe.sh bb10
@@ -177,6 +185,12 @@ python3 ./scripts/check-calling.py /path/to/test-state
 
 Place a voice call from the test contact in the official Signal app to observe the offer, ICE candidates and hangup. Add `--reply-busy "$TEST_PEER_ACI"` to test an outbound `Busy` message in response to an offer. The probe displays event metadata and keeps the signalling payloads in a short in-memory queue. The socket operations are `callSignals` with `owner` and an `after` sequence cursor, and `callSignal` with `owner`, `peer` and a base64-encoded `CallMessage` in `callSignal`.
 
+## History transfer
+
+During QR linking, SignalBerry can import the history offered by the primary phone. The import screen shows the current stage, bytes processed when the size is known, and the number of chats and entries processed. The chat list opens after the history has been saved. Media availability depends on the attachment information included in the transfer.
+
+Manual file backups, restores and Android exports are hidden from Settings in this release pending further testing.
+
 ## Script reference
 
 | Script | What it does |
@@ -190,8 +204,8 @@ Place a voice call from the test contact in the official Signal app to observe t
 | [`scripts/build-host.sh`](scripts/build-host.sh) | Builds the service for the Linux host and runs the Go tests with the host FFI archive. |
 | [`scripts/check-link.py`](scripts/check-link.py) | Runs a provisioning smoke test against Signal using a temporary app-data directory. |
 | [`scripts/build-call-probe.sh`](scripts/build-call-probe.sh) | Builds the experimental call signalling engine for Linux or BB10. |
-| [`scripts/ports/prepare-mautrix-signal.sh`](scripts/ports/prepare-mautrix-signal.sh) | Copies the pinned Go module to a private build directory and applies the sync, group, and reconnect patches. |
-| [`scripts/build-call-audio.sh`](scripts/build-call-audio.sh) | Verifies and cross-compiles libopus and links the BB10 voice capture and playback helper. Set `BB10_AUDIO_CC` to select the BB10 C compiler wrapper. |
+| [`scripts/ports/prepare-mautrix-signal.sh`](scripts/ports/prepare-mautrix-signal.sh) | Copies the pinned Go module to a private build directory and applies the messaging, group, reconnect and history transfer patches, and installs sent-message retry support. |
+| [`scripts/build-call-audio.sh`](scripts/build-call-audio.sh) | Verifies and cross-compiles libopus and SpeexDSP, then links the BB10 voice capture and playback helper. Set `BB10_AUDIO_CC` to select the BB10 C compiler wrapper. |
 | [`scripts/check-calling.py`](scripts/check-calling.py) | Watches call signalling for a linked test account and can send a `Busy` response. |
 | [`scripts/fetch-qrcodegen.sh`](scripts/fetch-qrcodegen.sh) | Downloads the pinned Nayuki C QR encoder and verifies its sources under `lib/qrcodegen/`. |
 | [`scripts/fetch-emoji.sh`](scripts/fetch-emoji.sh) | Verifies the pinned Noto Color Emoji font, generates the font and image resources, and writes the Qt resource manifest under `build/emoji/`. |

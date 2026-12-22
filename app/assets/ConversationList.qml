@@ -10,6 +10,7 @@ ListView {
     property bool canFetch: !!navigator && navigator.online && navigator.foreground
     property string query
     property string draftOwner
+    property variant draftPreviews: ({})
     property bool historyOnly: true
     property bool showHistory: true
     property bool showReadReceipts: !!navigator && !!navigator.session.readReceipts
@@ -32,23 +33,26 @@ ListView {
 
     function samePerson(old, current) {
         return old.name === current.name && old.phone === current.phone && old.last === current.last &&
-            old.avatar === current.avatar && old.draft === current.draft && old.preview === current.preview &&
+            old.avatar === current.avatar && old.preview === current.preview &&
             old.lastFiles === current.lastFiles && old.lastDelivery === current.lastDelivery && old.lastOwn === current.lastOwn &&
             old.group === current.group && old.groupState === current.groupState && old.groupAdmin === current.groupAdmin &&
-            old.selected === current.selected &&
+            old.selected === current.selected && old.pendingText === current.pendingText &&
             (old.lastCall ? Format.callLabel(old.lastCall) : "") === (current.lastCall ? Format.callLabel(current.lastCall) : "")
     }
 
     function fill() {
         if (!list.dataModel) return
         var result = []
+        var previews = {}
         for (var i = 0; i < people.length; i++) {
             var person = people[i]
             if (!Format.contactMatches(person, query, historyOnly)) continue
-            var draft = draftOwner ? bridge.draftText(draftOwner, person.peer).replace(/\s+/g, " ").trim() : ""
+            var draft = draftPreview(person.peer)
             if (historyOnly && !person.last && !draft) continue
-            result.push(Format.withEntry(person, "draft", draft))
+            if (draft) previews[person.peer] = draft
+            result.push(person)
         }
+        draftPreviews = previews
         updatingRows = true
         if (Format.updateRows(model, result, "peer", samePerson)) modelRevision += 1
         updatingRows = false
@@ -57,19 +61,44 @@ ListView {
         visibleAvatars()
     }
 
-    function visibleAvatars() {
-        if (updatingRows || !canFetch || !list.visible || !visibleRows || !model) return
+    function draftPreview(peer) {
+        return draftOwner ? Format.excerpt(appBridge.draftText(draftOwner, peer)) : ""
+    }
+
+    function updateDraft(owner, peer) {
+        if (!draftOwner || owner !== draftOwner) return
+        var previous = draftPreviews[peer] || ""
+        var current = draftPreview(peer)
+        if (previous === current) return
+        if (historyOnly && (!!previous !== !!current) &&
+                people.some(function(person) { return person.peer === peer && !person.last })) {
+            fill()
+        } else {
+            draftPreviews = Format.withEntry(draftPreviews, peer, current)
+        }
+    }
+
+    function visiblePeople(limit) {
+        if (updatingRows || !list.visible || !visibleRows || !model) return []
         var first = visibleRows.firstVisibleItem
         var start = first.length ? first[0] : 0
-        var queue = []
-        for (var i = start; i < Math.min(model.size(), start + 9); ++i)
-            queue.push(model.value(i))
-        navigator.queueAvatars(queue)
+        var people = []
+        for (var i = start; i < Math.min(model.size(), start + limit); ++i)
+            people.push(model.value(i))
+        return people
+    }
+
+    function visibleAvatars() {
+        if (updatingRows || !canFetch || !list.visible || navigator.inHub) return
+        navigator.queueAvatars(visiblePeople(9))
     }
 
     attachedObjects: ListScrollStateHandler {
         id: visibleRows
-        onFirstVisibleItemChanged: list.visibleAvatars()
+        onFirstVisibleItemChanged: {
+            if (list.updatingRows) return
+            list.visibleAvatars()
+        }
     }
     onCanFetchChanged: visibleAvatars()
     onPeopleChanged: fill()
@@ -89,6 +118,15 @@ ListView {
             // Refresh recycled delegates from the same model used for selection.
             property variant person: row.ListItem.view && row.ListItem.view.modelRevision > 0
                 ? (row.ListItem.view.personAt(row.ListItem.indexPath) || ({})) : ({})
+            property string draft: displayedDraft()
+            function displayedDraft() {
+                var chatList = row.ListItem.view
+                if (!chatList) return ""
+                var preview = chatList.draftPreviews[person.peer] || ""
+                if (preview && person.pendingText && chatList.appBridge.draftText(chatList.draftOwner, person.peer) === person.pendingText)
+                    return ""
+                return preview
+            }
             property bool showHistory: row.ListItem.view ? row.ListItem.view.showHistory : true
             horizontalAlignment: HorizontalAlignment.Fill
             background: row.ListItem.active ? Color.create(row.colors ? row.colors.selected : "#253C5A") : Color.Transparent
@@ -131,13 +169,13 @@ ListView {
                         layout: StackLayout { orientation: LayoutOrientation.LeftToRight }
                         DeliveryTicks {
                             colors: row.colors
-                            stage: row.showHistory && !row.person.draft ? row.person.lastDelivery || 0 : 0
+                            stage: row.showHistory && !row.draft ? row.person.lastDelivery || 0 : 0
                             showReadReceipts: !!row.ListItem.view && row.ListItem.view.showReadReceipts
                             rightMargin: ui.du(0.6)
                         }
                         Label {
                             id: preview
-                            text: row.person.draft ? qsTr("Szkic: %1").arg(row.person.draft)
+                            text: row.draft ? qsTr("Szkic: %1").arg(row.draft)
                                 : row.showHistory && row.person.groupState === "invited" ? qsTr("Zaproszenie do grupy")
                                     : row.showHistory && row.person.last ? Format.conversationPreview(row.person) : row.person.phone || ""
                             textFormat: TextFormat.Plain
@@ -148,7 +186,7 @@ ListView {
                                 ? row.ListItem.view.navigator.emojiTextStyle : SystemDefaults.TextStyles.SmallText
                             textStyle.fontSize: FontSize.PercentageValue
                             textStyle.fontSizeValue: 0.82 * row.scale
-                            textStyle.color: Color.create(row.colors ? (row.person.draft ? row.colors.link : row.colors.muted) : "#AEBBCF")
+                            textStyle.color: Color.create(row.colors ? (row.draft ? row.colors.link : row.colors.muted) : "#AEBBCF")
                         }
                     }
                 }

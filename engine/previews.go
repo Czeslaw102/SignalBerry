@@ -72,6 +72,9 @@ func (a *account) photo(ctx context.Context, r command, online bool) (string, er
 	if token == "" || token != r.Token {
 		return "", errors.New("Podgląd tego załącznika jest niedostępny.")
 	}
+	if restored := restoredAttachmentPath(a.dir, message, r.Attachment, p); fileExists(restored) {
+		return restored, nil
+	}
 	path := photoPath(a.dir, message, r.Attachment, token)
 	if _, err = os.Stat(path); err == nil {
 		now := time.Now()
@@ -98,7 +101,7 @@ func (a *account) photo(ctx context.Context, r command, online bool) (string, er
 		return "", err
 	}
 	defer os.Remove(f.Name())
-	_, err = signalmeow.DownloadAttachmentWithPointer(ctx, p, nil, f)
+	_, err = a.downloadStoredAttachment(ctx, p, f)
 	if err = errors.Join(err, f.Close()); err != nil {
 		diagnose(ctx, "signal photo download failed cdn=%d error=%s", p.GetCdnNumber(), diagnosticError(err))
 		return "", err
@@ -171,12 +174,14 @@ func (a *account) forgetPhotos(owner, peer, sender string, sent uint64) {
 	if a.db.QueryRow("SELECT id FROM message WHERE owner=? AND peer=? AND sender=? AND sent=?", owner, peer, sender, sent).Scan(&id) != nil {
 		return
 	}
-	dir := filepath.Join(a.dir, "photos")
-	files, _ := os.ReadDir(dir)
 	prefix := fmt.Sprintf("%d-", id)
-	for _, f := range files {
-		if strings.HasPrefix(f.Name(), prefix) {
-			_ = os.Remove(filepath.Join(dir, f.Name()))
+	for _, folder := range []string{"photos", "restored-media"} {
+		dir := filepath.Join(a.dir, folder)
+		files, _ := os.ReadDir(dir)
+		for _, f := range files {
+			if strings.HasPrefix(f.Name(), prefix) {
+				_ = os.Remove(filepath.Join(dir, f.Name()))
+			}
 		}
 	}
 }

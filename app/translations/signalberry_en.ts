@@ -16,6 +16,18 @@
     <context>
         <name>Bridge</name>
         <message>
+            <source>Nie udało się wysłać polecenia kopii zapasowej.</source>
+            <translation>Could not send the backup command.</translation>
+        </message>
+        <message>
+            <source>Utracono połączenie z usługą SignalBerry podczas operacji na kopii.</source>
+            <translation>The connection to the SignalBerry service was lost during the backup operation.</translation>
+        </message>
+        <message>
+            <source>Nie udało się połączyć z usługą SignalBerry, aby uruchomić operację na kopii.</source>
+            <translation>Could not reach the SignalBerry service to start the backup operation.</translation>
+        </message>
+        <message>
             <source>Błąd odpowiedzi usługi.</source>
             <translation>Invalid response from the service.</translation>
         </message>
@@ -78,6 +90,22 @@
     </context>
     <context>
         <name>Chat</name>
+        <message>
+            <source>Nie udało się przewinąć nagrania.</source>
+            <translation>Could not seek in the voice message.</translation>
+        </message>
+        <message>
+            <source>Otwórz w SignalBerry</source>
+            <translation>Open in SignalBerry</translation>
+        </message>
+        <message>
+            <source>Nie udało się uruchomić nagrywania.</source>
+            <translation>Couldn't start recording.</translation>
+        </message>
+        <message>
+            <source>Nie udało się odtworzyć nagrania.</source>
+            <translation>Couldn't play the recording.</translation>
+        </message>
         <message>
             <source>Nowa ankieta</source>
             <translation>New poll</translation>
@@ -378,6 +406,14 @@
             <source>Nie udało się otworzyć okna wyboru pliku.</source>
             <translation>Could not open the file picker.</translation>
         </message>
+        <message>
+            <source>Plik załącznika nie jest dostępny w SignalBerry.</source>
+            <translation>The attachment file is unavailable in SignalBerry.</translation>
+        </message>
+        <message>
+            <source>Pobieranie załącznika…</source>
+            <translation>Downloading attachment…</translation>
+        </message>
     </context>
     <context>
         <name>ChatTitleBar</name>
@@ -396,6 +432,26 @@
     </context>
     <context>
         <name>Composer</name>
+        <message>
+            <source>Usuń nagranie</source>
+            <translation>Discard recording</translation>
+        </message>
+        <message>
+            <source>● Nagrywanie %1</source>
+            <translation>● Recording %1</translation>
+        </message>
+        <message>
+            <source>Nagranie %1</source>
+            <translation>Recording %1</translation>
+        </message>
+        <message>
+            <source>Wyślij nagranie</source>
+            <translation>Send recording</translation>
+        </message>
+        <message>
+            <source>Nagraj wiadomość głosową</source>
+            <translation>Record a voice message</translation>
+        </message>
         <message>
             <source>Menu rozmowy</source>
             <translation>Chat menu</translation>
@@ -435,6 +491,7 @@
     </context>
     <context>
         <name>ContactProfile</name>
+        <message><source>Wspólne grupy</source><translation>Groups in common</translation></message>
         <message>
             <source>Mój profil</source>
             <translation>My profile</translation>
@@ -611,6 +668,14 @@
             <source>Pobieram kod QR…</source>
             <translation>Getting QR code…</translation>
         </message>
+        <message>
+            <source>Przenieś historię wiadomości</source>
+            <translation>Transfer message history</translation>
+        </message>
+        <message>
+            <source>Po zeskanowaniu kodu wybierz przeniesienie historii w Signal na głównym telefonie.</source>
+            <translation>After scanning, choose to transfer history in Signal on your primary phone.</translation>
+        </message>
     </context>
     <context>
         <name>MessageRow</name>
@@ -689,6 +754,10 @@
         <message>
             <source>Edytowano · %1</source>
             <translation>Edited · %1</translation>
+        </message>
+        <message>
+            <source>Plik niedostępny</source>
+            <translation>File unavailable</translation>
         </message>
     </context>
     <context>
@@ -791,6 +860,42 @@
     </context>
     <context>
         <name>Settings</name>
+        <message>
+            <source>Kopie zapasowe</source>
+            <translation>Backups</translation>
+        </message>
+        <message>
+            <source>Zapisz lub odtwórz historię rozmów i połączeń</source>
+            <translation>Back up or restore chats and call history</translation>
+        </message>
+        <message>
+            <source>Zapisuj pomiary połączeń i działania mikrofonu. Włącz przed rozpoczęciem testowej rozmowy.</source>
+            <translation>Record call and microphone measurements. Enable before starting a test call.</translation>
+        </message>
+        <message>
+            <source>Dźwięk połączeń</source>
+            <translation>Call audio</translation>
+        </message>
+        <message>
+            <source>Odszumianie i wzmocnienie mikrofonu</source>
+            <translation>Microphone noise reduction and boost</translation>
+        </message>
+        <message>
+            <source>Odszumianie mikrofonu</source>
+            <translation>Microphone noise reduction</translation>
+        </message>
+        <message>
+            <source>Ogranicza szum tła słyszany przez rozmówcę. Działa również w trakcie połączenia.</source>
+            <translation>Reduces background noise heard by the other caller. Applies during the call.</translation>
+        </message>
+        <message>
+            <source>Wzmocnienie mikrofonu</source>
+            <translation>Microphone boost</translation>
+        </message>
+        <message>
+            <source>Podgłaśnia głos do 6 dB i ogranicza głośne szczyty. Działa również w trakcie połączenia.</source>
+            <translation>Boosts your voice by up to 6 dB and limits loud peaks. Applies during the call.</translation>
+        </message>
         <message>
             <source>Pytaj za każdym razem</source>
             <translation>Ask every time</translation>
@@ -1204,9 +1309,33 @@
             <source>Zapisano w albumie SignalBerry: %1</source>
             <translation>Saved to the SignalBerry album: %1</translation>
         </message>
+        <message>
+            <source>Oczekiwanie na historię…</source>
+            <translation>Waiting for history…</translation>
+        </message>
+        <message>
+            <source>Wiadomość wysłana. Nie udało się zapisać kopii dla Twoich urządzeń. Sprawdź wolne miejsce.</source>
+            <translation>Message sent. Could not save a copy for your linked devices. Check free storage.</translation>
+        </message>
+        <message>
+            <source>Oczekiwanie na synchronizację urządzeń…</source>
+            <translation>Waiting to sync linked devices…</translation>
+        </message>
+        <message>
+            <source>Importowanie historii…</source>
+            <translation>Importing history…</translation>
+        </message>
+        <message>
+            <source>Transfer historii nie został ukończony.</source>
+            <translation>History transfer did not finish.</translation>
+        </message>
     </context>
     <context>
         <name>Presentation</name>
+        <message>
+            <source>Wiadomość głosowa</source>
+            <translation>Voice message</translation>
+        </message>
         <message>
             <source>Nieodebrane połączenie</source>
             <translation>Missed call</translation>
@@ -1350,6 +1479,7 @@
     </context>
     <context>
         <name>CallScreen</name>
+        <message><source>Połączono</source><translation>Connected</translation></message>
         <message>
             <source>Przychodzące połączenie głosowe</source>
             <translation>Incoming voice call</translation>
@@ -1820,5 +1950,268 @@
             <source>Zaktualizowano grupę.</source>
             <translation>Group updated.</translation>
         </message>
+    </context>
+    <context>
+        <name>VoiceBubble</name>
+        <message>
+            <source>Przewiń nagranie</source>
+            <translation>Seek in voice message</translation>
+        </message>
+        <message>
+            <source>Wiadomość głosowa</source>
+            <translation>Voice message</translation>
+        </message>
+        <message>
+            <source>Wstrzymaj nagranie</source>
+            <translation>Pause voice message</translation>
+        </message>
+        <message>
+            <source>Odtwórz nagranie</source>
+            <translation>Play voice message</translation>
+        </message>
+    </context>
+    <context>
+        <name>HubChat</name>
+        <message>
+            <source>Rozmowa z powiadomienia jest niedostępna.</source>
+            <translation>The conversation from this notification is unavailable.</translation>
+        </message>
+        <message>
+            <source>Rozmowa</source>
+            <translation>Chat</translation>
+        </message>
+        <message>
+            <source>Przekazano wiadomość.</source>
+            <translation>Message forwarded.</translation>
+        </message>
+        <message>
+            <source>Nie udało się otworzyć SignalBerry.</source>
+            <translation>Couldn't open SignalBerry.</translation>
+        </message>
+        <message>
+            <source>Zamknij</source>
+            <translation>Close</translation>
+        </message>
+    </context>
+    <context>
+        <name>ActiveFrameContent</name>
+        <message>
+            <source>Nieprzeczytane</source>
+            <translation>Unread messages</translation>
+        </message>
+        <message>
+            <source>Nieodebrane</source>
+            <translation>Missed calls</translation>
+        </message>
+    </context>
+    <context>
+        <name>ConversationPane</name>
+        <message>
+            <source>Oczekiwanie na usługę SignalBerry…</source>
+            <translation>Waiting for SignalBerry service…</translation>
+        </message>
+        <message>
+            <source>Wysłano film w oryginalnym rozmiarze.</source>
+            <translation>Video sent at its original size.</translation>
+        </message>
+        <message>
+            <source>Zapisywanie załącznika…</source>
+            <translation>Saving attachment…</translation>
+        </message>
+        <message>
+            <source>BlackBerry nie otworzył filmu w odtwarzaczu systemowym.</source>
+            <translation>BlackBerry could not open the video in the system player.</translation>
+        </message>
+        <message>
+            <source>Nie udało się otworzyć linku.</source>
+            <translation>Could not open the link.</translation>
+        </message>
+        <message>
+            <source>Zapisano w albumie SignalBerry: %1</source>
+            <translation>Saved to the SignalBerry album: %1</translation>
+        </message>
+        <message>
+            <source>Zapisano w Pobranych: %1</source>
+            <translation>Saved to Downloads: %1</translation>
+        </message>
+        <message>
+            <source>Zapisano plik.</source>
+            <translation>File saved.</translation>
+        </message>
+    </context>
+    <context>
+        <name>BackupSettings</name>
+        <message>
+            <source>Łączenie z usługą SignalBerry…</source>
+            <translation>Connecting to the SignalBerry service…</translation>
+        </message>
+        <message>
+            <source>Szyfrowanie kopii…</source>
+            <translation>Encrypting backup…</translation>
+        </message>
+        <message>
+            <source>Sprawdzanie archiwum…</source>
+            <translation>Checking archive…</translation>
+        </message>
+        <message>
+            <source>Zapisywanie historii…</source>
+            <translation>Saving history…</translation>
+        </message>
+        <message>
+            <source>Operacja została przerwana.</source>
+            <translation>Operation cancelled.</translation>
+        </message>
+        <message>
+            <source>Odtworzono historię. Wiadomości: %1, połączenia: %2, załączniki: %3.</source>
+            <translation>History restored. Messages: %1, calls: %2, attachments: %3.</translation>
+        </message>
+        <message>
+            <source>Zapisano kopię. Wiadomości: %1, połączenia: %2, załączniki: %3.</source>
+            <translation>Backup saved. Messages: %1, calls: %2, attachments: %3.</translation>
+        </message>
+        <message>
+            <source>Niedostępne załączniki: %1.</source>
+            <translation>Unavailable attachments: %1.</translation>
+        </message>
+        <message>
+            <source>Zapisywanie załączników…</source>
+            <translation>Saving attachments…</translation>
+        </message>
+        <message>
+            <source>Odtwarzanie historii…</source>
+            <translation>Restoring history…</translation>
+        </message>
+        <message>
+            <source>Aby utworzyć lub odtworzyć kopię, połącz SignalBerry z kontem Signal.</source>
+            <translation>Link SignalBerry to your Signal account to create or restore a backup.</translation>
+        </message>
+        <message>
+            <source>Kopia zawiera historię rozmów i połączeń. Zapisz plik poza telefonem i zachowaj hasło.</source>
+            <translation>Backups include chat and call history. Keep a copy off the phone and save the password.</translation>
+        </message>
+        <message>
+            <source>Utwórz kopię</source>
+            <translation>Create backup</translation>
+        </message>
+        <message>
+            <source>Odtwórz kopię</source>
+            <translation>Restore backup</translation>
+        </message>
+        <message>
+            <source>%1 (%2 z %3)</source>
+            <translation>%1 (%2 of %3)</translation>
+        </message>
+        <message>
+            <source>Anuluj</source>
+            <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Archiwum zostanie połączone z historią tego samego konta. Podaj hasło kopii.</source>
+            <translation>The archive will be merged with history for the same account. Enter the backup password.</translation>
+        </message>
+        <message>
+            <source>Wybierz zawartość kopii i ustaw hasło. Pełna kopia może pobrać brakujące pliki z Signala.</source>
+            <translation>Choose what to back up and set a password. A full backup may download missing files from Signal.</translation>
+        </message>
+        <message>
+            <source>Odtwórz</source>
+            <translation>Restore</translation>
+        </message>
+        <message>
+            <source>Wybierz miejsce zapisu</source>
+            <translation>Choose where to save</translation>
+        </message>
+        <message>
+            <source>Pełna kopia z załącznikami</source>
+            <translation>Full backup with attachments</translation>
+        </message>
+        <message>
+            <source>Tylko historia tekstowa</source>
+            <translation>Text history only</translation>
+        </message>
+        <message>
+            <source>Hasło kopii (co najmniej 8 znaków)</source>
+            <translation>Backup password (at least 8 characters)</translation>
+        </message>
+        <message>
+            <source>Powtórz hasło</source>
+            <translation>Repeat password</translation>
+        </message>
+        <message>
+            <source>Zapisz kopię SignalBerry</source>
+            <translation>Save SignalBerry backup</translation>
+        </message>
+        <message>
+            <source>Wybierz kopię SignalBerry</source>
+            <translation>Select a SignalBerry backup</translation>
+        </message>
+        <message>
+            <source>Nie udało się otworzyć okna wyboru pliku.</source>
+            <translation>Could not open the file picker.</translation>
+        </message>
+        <message>
+            <source>Pominięte elementy historii: %1.</source>
+            <translation>History entries skipped: %1.</translation>
+        </message>
+        <message>
+            <source>Przenieś cały folder SignalBackups na Androida. Podczas konfiguracji Signal wybierz kopię na urządzeniu i podaj klucz pokazany poniżej.</source>
+            <translation>Move the entire SignalBackups folder to Android. During Signal setup, choose an on-device backup and enter the key shown below.</translation>
+        </message>
+        <message>
+            <source>Kopie z oficjalnego Signal</source>
+            <translation>Official Signal backups</translation>
+        </message>
+        <message>
+            <source>Importuj kopię Signal</source>
+            <translation>Import Signal backup</translation>
+        </message>
+        <message>
+            <source>Eksportuj na Androida</source>
+            <translation>Export to Android</translation>
+        </message>
+        <message>
+            <source>Ukryj klucz</source>
+            <translation>Hide key</translation>
+        </message>
+        <message>
+            <source>Podaj 64-znakowy klucz odzyskiwania tej kopii. Aplikacja połączy historię z tym samym kontem Signal.</source>
+            <translation>Enter the 64-character recovery key for this backup. The app will merge the history into the same Signal account.</translation>
+        </message>
+        <message>
+            <source>Zapisz zaszyfrowaną historię rozmów, połączeń i dostępne załączniki. Do odtworzenia na Androidzie potrzebny będzie klucz odzyskiwania. Zachowaj go w bezpiecznym miejscu.</source>
+            <translation>Save encrypted chat history, call history and available attachments. Restoring on Android requires the recovery key. Store it securely.</translation>
+        </message>
+        <message>
+            <source>Importuj</source>
+            <translation>Import</translation>
+        </message>
+        <message>
+            <source>Klucz odzyskiwania Signal</source>
+            <translation>Signal recovery key</translation>
+        </message>
+        <message>
+            <source>Wybierz katalog na kopię Signal</source>
+            <translation>Choose where to save the Signal backup</translation>
+        </message>
+        <message>
+            <source>Wybierz plik main lub metadata z folderu kopii Signal.</source>
+            <translation>Select the main or metadata file from the Signal backup folder.</translation>
+        </message>
+    </context>
+    <context>
+        <name>HistoryTransferDialog</name>
+        <message><source>Przygotowywanie importu…</source><translation>Preparing to import…</translation></message>
+        <message><source>Przetworzone wpisy: %1</source><translation>Entries processed: %1</translation></message>
+        <message><source>Anuluj</source><translation>Cancel</translation></message>
+        <message><source>Import historii rozmów</source><translation>Importing chat history</translation></message>
+        <message><source>Pobieranie archiwum…</source><translation>Downloading the archive…</translation></message>
+        <message><source>Sprawdzanie archiwum…</source><translation>Verifying the archive…</translation></message>
+        <message><source>Wczytywanie rozmów…</source><translation>Importing conversations…</translation></message>
+        <message><source>Zapisywanie historii…</source><translation>Saving chat history…</translation></message>
+        <message><source>Oczekiwanie na archiwum z telefonu głównego…</source><translation>Waiting for the archive from your primary phone…</translation></message>
+        <message><source>Oczekiwanie na połączenie z Signalem…</source><translation>Waiting to connect to Signal…</translation></message>
+        <message><source>%1% · %2 z %3 MiB</source><translation>%1% · %2 of %3 MiB</translation></message>
+        <message><source>Pobrano %1 MiB</source><translation>Downloaded %1 MiB</translation></message>
+        <message><source>Przetworzone rozmowy: %1 · Wpisy: %2</source><translation>Chats processed: %1 · Entries: %2</translation></message>
     </context>
 </TS>

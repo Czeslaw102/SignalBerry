@@ -53,7 +53,7 @@ func (a *account) queueIncomingCall(cli *signalmeow.Client, sender libsignalgo.S
 		}
 		return
 	}
-	ctx, cancel := context.WithCancel(a.ctx)
+	ctx, cancel := context.WithCancel(withCallLog(a.ctx))
 	ringing, stopRinging := context.WithCancel(ctx)
 	prompt, dismissPrompt := context.WithCancel(ringing)
 	test := &callTestSession{peer: sender, id: id, offer: msg.Offer, from: device, cancel: cancel,
@@ -65,6 +65,7 @@ func (a *account) queueIncomingCall(cli *signalmeow.Client, sender libsignalgo.S
 	p.mu.Unlock()
 	a.wg.Go(func() {
 		defer cancel()
+		diagnose(ctx, "call session started inbound=true")
 		defer p.end(test)
 		defer stopRinging()
 		lang := hubLanguage(a.dir)
@@ -112,7 +113,7 @@ func (a *account) notifyIncomingCall(ringing, prompt context.Context, n notifica
 		}()
 		publishIncomingCallHub(ringing, prompt, func(mode string, alert bool) {
 			err := hub.send(a.ctx, mode, n, alert)
-			diagnose(a.ctx, "incoming call hub mode=%s alert=%t error=%s", mode, alert, diagnosticError(err))
+			diagnose(ringing, "incoming call hub mode=%s alert=%t error=%s", mode, alert, diagnosticError(err))
 		}, func(retry chan<- struct{}) {
 			a.wg.Go(func() {
 				hub.showCallPreview(prompt, n, retry)

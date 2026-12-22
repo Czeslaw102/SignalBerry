@@ -270,3 +270,67 @@ func TestChatSearchPagesAndJumpsWithinConversation(t *testing.T) {
 		t.Fatalf("search jump: %d rows, %v", len(window), err)
 	}
 }
+
+func TestHistorySnapshotDoesNotBlockSendTransaction(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	a, err := openAccount(ctx, dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	snapshot, err := a.snapshots.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Rollback()
+	var count int
+	if err := snapshot.QueryRowContext(ctx, "SELECT count(*) FROM message").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if _, err := writer.ExecContext(ctx, "INSERT INTO message(owner,peer,sender,sent,body) VALUES('A','B','A',1,'hello')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.QueryRowContext(ctx, "SELECT count(*) FROM message").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unstable history snapshot: count=%d err=%v", count, err)
+	}
+}
+
+func TestLargeImportedChatPreviewAndRead(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	a, err := openAccount(ctx, dir, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+	_, err = a.db.Exec(`WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<100000)
+		INSERT INTO message(owner,peer,sender,sent,timeline_at,body) SELECT 'A','P','P',n,n,'message '||n FROM seq;
+		INSERT INTO incoming_read(owner,sender,sent,acknowledged) SELECT owner,sender,sent,1 FROM message WHERE sent<100000`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	people := map[string]contact{}
+	if err := a.addConversationPreviews(ctx, "A", people, nil); err != nil || people["P"].Preview != "message 100000" {
+		t.Fatalf("newest = %+v, err=%v", people["P"], err)
+	}
+	t.Logf("preview of 100000 messages: %v", time.Since(start))
+	r := command{Owner: "A", Peer: "P", Visible: true, Through: 100000}
+	for _, want := range []bool{true, false} {
+		start = time.Now()
+		if changed, err := a.markVisibleRead(ctx, r); err != nil || changed != want {
+			t.Fatalf("read changed=%v err=%v", changed, err)
+		}
+		t.Logf("read changed=%v: %v", want, time.Since(start))
+	}
+}

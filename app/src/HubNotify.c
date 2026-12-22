@@ -7,6 +7,7 @@
 
 #define HUB_ACCOUNT_ID 0x53425259LL
 #define HUB_MIME "application/vnd.signalberry.chat"
+#define HUB_CALL_MIME "application/vnd.signalberry.call"
 #define HUB_TARGET "org.signalberry.client.service"
 
 /* The UDS account and item setup follows HyperBerry's engine/hub_qnx.go. */
@@ -74,7 +75,9 @@ static int write_item(uds_context_t hub, bool add, char **args) {
     uds_inbox_item_data_set_account_id(item, HUB_ACCOUNT_ID);
     uds_inbox_item_data_set_source_id(item, (uds_source_key_t)source);
     uds_inbox_item_data_set_user_data(item, source);
-    uds_inbox_item_data_set_mime_type(item, HUB_MIME);
+    const bool ringing = strncmp(source, "signalberry_call_", sizeof("signalberry_call_") - 1) == 0 &&
+        strstr(source, ".missed.") == NULL;
+    uds_inbox_item_data_set_mime_type(item, ringing ? HUB_CALL_MIME : HUB_MIME);
     uds_inbox_item_data_set_name(item, title);
     uds_inbox_item_data_set_description(item, body);
     uds_inbox_item_data_set_icon(item, unread > 0 ? "hub_unread.png" : "hub_read.png");

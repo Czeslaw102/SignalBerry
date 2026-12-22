@@ -63,20 +63,20 @@ static int write_encoded(AVCodecContext *encoder, AVFormatContext *output, AVStr
     return err == AVERROR(EAGAIN) || err == AVERROR_EOF ? 0 : video_trace_error("receive-encoded-packet", err);
 }
 
-static int setup_audio(AudioCompression *audio, AVFormatContext *output)
+static int setup_audio(AudioCompression *audio, AVFormatContext *output, enum AVCodecID voice_codec)
 {
     const AVCodecParameters *parameters = audio->source->codecpar;
     audio->target = avformat_new_stream(output, NULL);
     if (!audio->target)
         return AVERROR(ENOMEM);
-    if (parameters->codec_id == AV_CODEC_ID_AAC) {
+    if (voice_codec == AV_CODEC_ID_NONE && parameters->codec_id == AV_CODEC_ID_AAC) {
         int err = avcodec_parameters_copy(audio->target->codecpar, parameters);
         audio->target->codecpar->codec_tag = 0;
         audio->target->time_base = audio->source->time_base;
         return err;
     }
     const AVCodec *decoder = avcodec_find_decoder(parameters->codec_id);
-    const AVCodec *encoder = avcodec_find_encoder(AV_CODEC_ID_AAC);
+    const AVCodec *encoder = avcodec_find_encoder(voice_codec == AV_CODEC_ID_NONE ? AV_CODEC_ID_AAC : voice_codec);
     if (!decoder || !encoder)
         return AVERROR_DECODER_NOT_FOUND;
     audio->decoder = avcodec_alloc_context3(decoder);
@@ -88,12 +88,12 @@ static int setup_audio(AudioCompression *audio, AVFormatContext *output)
     int err = avcodec_open2(audio->decoder, decoder, NULL);
     if (err < 0)
         return err;
-    const int channels = parameters->ch_layout.nb_channels == 1 ? 1 : 2;
+    const int channels = voice_codec != AV_CODEC_ID_NONE || parameters->ch_layout.nb_channels == 1 ? 1 : 2;
     av_channel_layout_default(&audio->encoder->ch_layout, channels);
-    audio->encoder->sample_rate = 48000;
-    audio->encoder->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    audio->encoder->sample_rate = voice_codec == AV_CODEC_ID_NONE ? 48000 : 24000;
+    audio->encoder->sample_fmt = voice_codec == AV_CODEC_ID_PCM_S16LE ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_FLTP;
     audio->encoder->time_base = (AVRational){1, audio->encoder->sample_rate};
-    audio->encoder->bit_rate = channels == 1 ? 64000 : 96000;
+    audio->encoder->bit_rate = voice_codec == AV_CODEC_ID_AAC ? 32000 : channels == 1 ? 64000 : 96000;
     audio->encoder->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     err = avcodec_open2(audio->encoder, encoder, NULL);
     if (err < 0)
@@ -102,7 +102,7 @@ static int setup_audio(AudioCompression *audio, AVFormatContext *output)
     err = avcodec_parameters_from_context(audio->target->codecpar, audio->encoder);
     if (err < 0)
         return err;
-    audio->fifo = av_audio_fifo_alloc(audio->encoder->sample_fmt, channels, audio->encoder->frame_size);
+    audio->fifo = av_audio_fifo_alloc(audio->encoder->sample_fmt, channels, FFMAX(1024, audio->encoder->frame_size));
     audio->decoded = av_frame_alloc();
     audio->converted = av_frame_alloc();
     audio->frame = av_frame_alloc();
@@ -114,7 +114,7 @@ static int setup_audio(AudioCompression *audio, AVFormatContext *output)
 
 static int drain_audio(AudioCompression *audio, AVFormatContext *output, int flush)
 {
-    const int frame_size = audio->encoder->frame_size;
+    const int frame_size = audio->encoder->frame_size > 0 ? audio->encoder->frame_size : 1024;
     int samples;
     while ((samples = av_audio_fifo_size(audio->fifo)) >= frame_size || (flush && samples > 0)) {
         AVFrame *frame = audio->frame;
@@ -136,7 +136,7 @@ static int drain_audio(AudioCompression *audio, AVFormatContext *output, int flu
     return 0;
 }
 
-static int convert_audio(AudioCompression *audio, AVFormatContext *output, const AVFrame *source)
+static int convert_audio(AudioCompression *audio, AVFormatContext *output, AVFrame *source)
 {
     AVFrame *frame = audio->converted;
     av_frame_unref(frame);
@@ -144,6 +144,10 @@ static int convert_audio(AudioCompression *audio, AVFormatContext *output, const
     frame->sample_rate = audio->encoder->sample_rate;
     if (av_channel_layout_copy(&frame->ch_layout, &audio->encoder->ch_layout) < 0)
         return AVERROR(ENOMEM);
+    // WAV can declare a channel count without channel positions. Swr assigns
+    // the default layout internally and expects that layout on later frames.
+    if (source && source->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+        av_channel_layout_default(&source->ch_layout, source->ch_layout.nb_channels);
     int err = swr_convert_frame(audio->resampler, frame, source);
     if (err < 0)
         return err;
@@ -191,6 +195,66 @@ static int compress_audio(AudioCompression *audio, AVFormatContext *output, AVPa
                              &audio->packets, &audio->packet_bytes);
     }
     return 0;
+}
+
+static void free_audio(AudioCompression *audio)
+{
+    av_packet_free(&audio->packet);
+    av_frame_free(&audio->decoded);
+    av_frame_free(&audio->converted);
+    av_frame_free(&audio->frame);
+    avcodec_free_context(&audio->decoder);
+    avcodec_free_context(&audio->encoder);
+    av_audio_fifo_free(audio->fifo);
+    swr_free(&audio->resampler);
+}
+
+int convert_voice(AVFormatContext *input, const char *path, int playback)
+{
+    const int stream = av_find_best_stream(input, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0);
+    if (stream < 0) {
+        video_trace_error("voice-audio-track", stream);
+        return 2;
+    }
+    AudioCompression audio = {0};
+    audio.source = input->streams[stream];
+    AVFormatContext *output = NULL;
+    AVPacket *packet = NULL;
+    int status = 2;
+    int result = avformat_alloc_output_context2(&output, NULL, playback ? "wav" : "adts", path);
+    if (result < 0 || (result = setup_audio(&audio, output, playback ? AV_CODEC_ID_PCM_S16LE : AV_CODEC_ID_AAC)) < 0 ||
+        (result = avio_open(&output->pb, path, AVIO_FLAG_WRITE)) < 0 ||
+        (result = avformat_write_header(output, NULL)) < 0 || !(packet = av_packet_alloc())) {
+        video_trace_error("voice-setup", result < 0 ? result : AVERROR(ENOMEM));
+        goto finish;
+    }
+    while ((result = av_read_frame(input, packet)) == 0) {
+        const int error = packet->stream_index == stream ? compress_audio(&audio, output, packet) : 0;
+        av_packet_unref(packet);
+        if (error < 0) {
+            video_trace_error("voice-convert", error);
+            goto finish;
+        }
+    }
+    if (result == AVERROR_EOF)
+        result = compress_audio(&audio, output, NULL);
+    if (result == 0 && audio.packets)
+        result = av_write_trailer(output);
+    else if (result == 0)
+        result = AVERROR_INVALIDDATA;
+    if (result == 0)
+        status = 0;
+    else
+        video_trace_error("voice-finish", result);
+finish:
+    av_packet_free(&packet);
+    free_audio(&audio);
+    if (output) {
+        if (avio_closep(&output->pb) < 0)
+            status = 2;
+        avformat_free_context(output);
+    }
+    return status;
 }
 
 static int compress_frames(VideoCompression *video, const AVPacket *packet)
@@ -397,7 +461,7 @@ int compress_video(AVFormatContext *input, int video_index, const char *path, in
         memcpy(side->data, rotation->data, side->size);
     }
     fputs("configure-video-audio\n", stderr);
-    if (audio.source && (result = setup_audio(&audio, video.output)) < 0) {
+    if (audio.source && (result = setup_audio(&audio, video.output, AV_CODEC_ID_NONE)) < 0) {
         video_trace_error("configure-video-audio", result);
         goto finish;
     }
@@ -515,14 +579,7 @@ finish:
                 (long long)processed_video(&video), video.decoded_frames, video.selected_frames, video.frames,
                 audio.packets, (long long)read_us, (long long)video.decode_us, (long long)video.scale_us,
                 (long long)video.encode_mux_us, (long long)audio_us);
-    av_packet_free(&audio.packet);
-    av_frame_free(&audio.decoded);
-    av_frame_free(&audio.converted);
-    av_frame_free(&audio.frame);
-    avcodec_free_context(&audio.decoder);
-    avcodec_free_context(&audio.encoder);
-    av_audio_fifo_free(audio.fifo);
-    swr_free(&audio.resampler);
+    free_audio(&audio);
     av_packet_free(&packet);
     av_packet_free(&video.encoded);
     av_frame_free(&video.decoded);

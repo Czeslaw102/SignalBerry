@@ -1,0 +1,277 @@
+--- a/pkg/signalmeow/backup.go
++++ b/pkg/signalmeow/backup.go
+@@ -57,6 +57,27 @@
+ }
+ 
+ func (cli *Client) FetchAndProcessTransfer(ctx context.Context, meta *TransferArchiveMetadata) error {
++	return cli.VisitTransferArchive(ctx, meta, nil, func(read func(func(*backuppb.Frame) error) error) error {
++		return cli.Store.DoContactTxn(ctx, func(ctx context.Context) error {
++			if err := cli.Store.BackupStore.ClearBackup(ctx); err != nil {
++				return fmt.Errorf("failed to clear backup: %w", err)
++			}
++			processor := &archiveChunkProcessor{cli: cli, ctx: ctx}
++			if err := read(processor.processFrame); err != nil {
++				return err
++			}
++			if err := cli.Store.BackupStore.RecalculateChatCounts(ctx); err != nil {
++				return fmt.Errorf("failed to calculate message counts: %w", err)
++			}
++			cli.Store.EphemeralBackupKey = nil
++			return cli.Store.DeviceStore.PutDevice(ctx, &cli.Store.DeviceData)
++		})
++	})
++}
++
++// VisitTransferArchive supplies a verified history stream after downloading.
++// consume controls how its frame writes are committed.
++func (cli *Client) VisitTransferArchive(ctx context.Context, meta *TransferArchiveMetadata, progress func(string, int64, int64), consume func(func(func(*backuppb.Frame) error) error) error) error {
+ 	if meta.Error != "" {
+ 		return fmt.Errorf("transfer archive error: %s", meta.Error)
+ 	}
+@@ -72,7 +93,7 @@
+ 		_ = file.Close()
+ 		_ = os.Remove(file.Name())
+ 	}()
+-	err = downloadTransferArchive(ctx, meta, file)
++	err = downloadTransferArchive(ctx, meta, file, progress)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -84,7 +105,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("failed to stat file: %w", err)
+ 	}
+-	ok, err := verifyMACStream(hmacKey, file, stat.Size())
++	ok, err := verifyMACStream(hmacKey, trackTransfer(file, "verifying", stat.Size(), progress), stat.Size())
+ 	if err != nil {
+ 		return fmt.Errorf("failed to verify MAC: %w", err)
+ 	} else if !ok {
+@@ -94,33 +115,12 @@
+ 	if err != nil {
+ 		return fmt.Errorf("failed to seek to start of file: %w", err)
+ 	}
+-	err = cli.Store.DoContactTxn(ctx, func(ctx context.Context) error {
+-		err = cli.Store.BackupStore.ClearBackup(ctx)
+-		if err != nil {
+-			return fmt.Errorf("failed to clear backup: %w", err)
+-		}
+-		err = cli.processTransferArchive(ctx, aesKey, hmacKey, file, stat.Size())
+-		if err != nil {
+-			return err
+-		}
+-		err = cli.Store.BackupStore.RecalculateChatCounts(ctx)
+-		if err != nil {
+-			return fmt.Errorf("failed to calculate message counts: %w", err)
+-		}
+-		cli.Store.EphemeralBackupKey = nil
+-		err = cli.Store.DeviceStore.PutDevice(ctx, &cli.Store.DeviceData)
+-		if err != nil {
+-			return fmt.Errorf("failed to save device data after clearing ephemeral backup key: %w", err)
+-		}
+-		return nil
++	return consume(func(visit func(*backuppb.Frame) error) error {
++		return cli.processTransferArchive(ctx, aesKey, hmacKey, trackTransfer(file, "importing", stat.Size(), progress), stat.Size(), visit)
+ 	})
+-	if err != nil {
+-		return err
+-	}
+-	return nil
+-}
+-
+-func (cli *Client) processTransferArchive(ctx context.Context, aesKey, hmacKey [32]byte, file io.Reader, size int64) error {
++}
++
++func (cli *Client) processTransferArchive(ctx context.Context, aesKey, hmacKey [32]byte, file io.Reader, size int64, visit func(*backuppb.Frame) error) error {
+ 	decrypter := aesDecryptStream(aesKey, hmacKey, file, size)
+ 	bufDecrypted := bufio.NewReader(decrypter)
+ 	decompressor, err := gzip.NewReader(bufDecrypted)
+@@ -130,7 +130,7 @@
+ 	// There's an unknown amount of zero padding after the gzip stream,
+ 	// so tell gzip not to try to read another stream after the first one.
+ 	decompressor.Multistream(false)
+-	err = splitChunksStream(decompressor, (&archiveChunkProcessor{cli: cli, ctx: ctx}).processChunk)
++	err = splitChunksStream(decompressor, (&archiveChunkProcessor{cli: cli, ctx: ctx, visit: visit}).processChunk)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -162,9 +162,10 @@
+ }
+ 
+ type archiveChunkProcessor struct {
+-	cli  *Client
+-	ctx  context.Context
+-	info *backuppb.BackupInfo
++	cli   *Client
++	ctx   context.Context
++	info  *backuppb.BackupInfo
++	visit func(*backuppb.Frame) error
+ }
+ 
+ const BackupVersion = 1
+@@ -183,7 +184,6 @@
+ 		} else if !hmac.Equal(acp.info.GetMediaRootBackupKey(), acp.cli.Store.MediaRootBackupKey[:]) {
+ 			return fmt.Errorf("media root backup key mismatch")
+ 		}
+-		zerolog.Ctx(acp.ctx).Info().Any("backup_info", acp.info).Msg("Received backup info")
+ 		return nil
+ 	}
+ 	var frame backuppb.Frame
+@@ -191,7 +191,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("failed to unmarshal frame: %w", err)
+ 	}
+-	return acp.processFrame(&frame)
++	return acp.visit(&frame)
+ }
+ 
+ func (acp *archiveChunkProcessor) processFrame(frame *backuppb.Frame) error {
+@@ -239,11 +239,36 @@
+ 	return
+ }
+ 
+-func downloadTransferArchive(ctx context.Context, meta *TransferArchiveMetadata, writeTo io.Writer) error {
++type transferProgressReader struct {
++	reader io.Reader
++	done   int64
++	report func(int64)
++}
++
++func trackTransfer(reader io.Reader, stage string, total int64, progress func(string, int64, int64)) io.Reader {
++	if progress == nil {
++		return reader
++	}
++	progress(stage, 0, total)
++	return &transferProgressReader{reader: reader, report: func(done int64) { progress(stage, done, total) }}
++}
++
++func (r *transferProgressReader) Read(p []byte) (int, error) {
++	n, err := r.reader.Read(p)
++	if n > 0 {
++		r.done += int64(n)
++		r.report(r.done)
++	}
++	return n, err
++}
++
++func downloadTransferArchive(ctx context.Context, meta *TransferArchiveMetadata, writeTo io.Writer, progress func(string, int64, int64)) error {
+ 	resp, err := web.GetAttachment(ctx, getAttachmentPath(0, meta.Key), meta.CDN)
+ 	if err != nil {
+ 		return fmt.Errorf("failed to download transfer archive: %w", err)
+ 	}
++	defer resp.Body.Close()
++	body := trackTransfer(resp.Body, "downloading", resp.ContentLength, progress)
+ 	if writeToFile, ok := writeTo.(*os.File); ok {
+ 		fileInfo, err := writeToFile.Stat()
+ 		if err != nil {
+@@ -251,13 +276,13 @@
+ 		}
+ 		if size := fileInfo.Size(); size > 0 {
+ 			zerolog.Ctx(ctx).Debug().Int64("skip_count", size).Msg("Transfer archive already exists, skipping bytes")
+-			_, err = io.CopyN(io.Discard, resp.Body, size)
++			_, err = io.CopyN(io.Discard, body, size)
+ 			if err != nil {
+ 				return fmt.Errorf("failed to skip existing bytes: %w", err)
+ 			}
+ 		}
+ 	}
+-	_, err = io.Copy(writeTo, resp.Body)
++	_, err = io.Copy(writeTo, body)
+ 	if err != nil {
+ 		return fmt.Errorf("failed to write transfer archive to disk: %w", err)
+ 	}
+--- /dev/null
++++ b/pkg/libsignalgo/backupvalidator.go
+@@ -0,0 +1,78 @@
++package libsignalgo
++
++/*
++#include <limits.h>
++#include <stdio.h>
++#include "./libsignal-ffi.h"
++
++static FILE *open_backup_file(SignalCStringPtr path) { return fopen((const char *)path, "rb"); }
++
++static int32_t backup_file_read(void *ctx, size_t *count, SignalBorrowedMutableBuffer buffer) {
++	FILE *file = (FILE *)ctx;
++	*count = fread(buffer.base, 1, buffer.length, file);
++	return ferror(file) ? -1 : 0;
++}
++
++static int32_t backup_file_skip(void *ctx, uint64_t count) {
++	if (count > LONG_MAX) return -1;
++	return fseek((FILE *)ctx, (long)count, SEEK_CUR);
++}
++
++static const char *backup_error_text(SignalCStringPtr msg) { return (const char *)msg; }
++
++static void backup_file_keep(void *ctx) { (void)ctx; }
++
++static SignalFfiError *validate_backup_file(SignalMutPointerMessageBackupValidationOutcome *out,
++	SignalConstPointerMessageBackupKey key, FILE *first, FILE *second, uint64_t len) {
++	SignalFfiSyncInputStreamStruct in1 = { first, backup_file_read, backup_file_skip, backup_file_keep };
++	SignalFfiSyncInputStreamStruct in2 = { second, backup_file_read, backup_file_skip, backup_file_keep };
++	// Local archives use the RemoteBackup validation purpose in libsignal.
++	return signal_message_backup_validator_validate(out, key,
++		(SignalConstPointerFfiSyncInputStreamStruct){ &in1 },
++		(SignalConstPointerFfiSyncInputStreamStruct){ &in2 }, len, 1);
++}
++*/
++import "C"
++
++import (
++	"errors"
++	"runtime"
++)
++
++// ValidateLocalBackupFile checks a local encrypted archive with libsignal's
++// MessageBackup validator.
++func (bk *MessageBackupKey) ValidateLocalBackupFile(path string, size int64) error {
++	if size < 0 {
++		return errors.New("invalid backup length")
++	}
++	cPath, free := GoStringToCString(path)
++	defer free()
++	first, err := C.open_backup_file(cPath)
++	if first == nil {
++		return err
++	}
++	defer C.fclose(first)
++	second, err := C.open_backup_file(cPath)
++	if second == nil {
++		return err
++	}
++	defer C.fclose(second)
++	var result C.SignalMutPointerMessageBackupValidationOutcome
++	validationErr := C.validate_backup_file(&result, bk.constPtr(), first, second, C.uint64_t(size))
++	runtime.KeepAlive(bk)
++	if validationErr != nil {
++		return wrapError(validationErr)
++	}
++	defer wrapError(C.signal_message_backup_validation_outcome_destroy(result))
++	var message C.SignalCStringPtr
++	if err := wrapError(C.signal_message_backup_validation_outcome_get_error_message(
++		&message, C.SignalConstPointerMessageBackupValidationOutcome{raw: result.raw},
++	)); err != nil {
++		return err
++	}
++	if message == nil {
++		return nil
++	}
++	defer C.signal_free_string(message)
++	return errors.New(C.GoString(C.backup_error_text(message)))
++}
+--- a/pkg/signalmeow/store/container.go
++++ b/pkg/signalmeow/store/container.go
+@@ -189,7 +189,11 @@
+ 			master_key=excluded.master_key,
+ 			account_record=excluded.account_record,
+ 			account_entropy_pool=excluded.account_entropy_pool,
+-			ephemeral_backup_key=excluded.ephemeral_backup_key,
++			-- A linked transfer is consumed once per provisioning. Other device saves
++			-- can still hold its old value in memory after the import commits.
++			ephemeral_backup_key=CASE WHEN signalmeow_device.password=excluded.password
++				AND signalmeow_device.ephemeral_backup_key IS NULL THEN NULL
++				ELSE excluded.ephemeral_backup_key END,
+ 			media_root_backup_key=excluded.media_root_backup_key,
+ 			auth_credential_salt=excluded.auth_credential_salt
+ 	`

@@ -6,6 +6,7 @@ Container {
     property string symbol
     property string title
     property real size: ui.du(9)
+    property real iconScale: 0.6
     property bool emphasized: false
     signal triggered()
 
@@ -26,8 +27,8 @@ Container {
         visible: !button.symbol
         horizontalAlignment: HorizontalAlignment.Center
         verticalAlignment: VerticalAlignment.Center
-        preferredWidth: button.size * 0.60
-        preferredHeight: button.size * 0.60
+        preferredWidth: button.size * button.iconScale
+        preferredHeight: button.size * button.iconScale
         scalingMethod: ScalingMethod.AspectFit
         loadEffect: ImageViewLoadEffect.None
         filterColor: button.emphasized && !button.focused ? Color.White : Color.create(appSettings.colors.text)

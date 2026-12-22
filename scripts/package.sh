@@ -75,10 +75,13 @@ docker run --rm --network none -v "$root/app:/ui:ro" -v "$root/build:/src/build"
     source /root/bbndk/bbndk-env_10_3_1_995.sh >/dev/null
     cp -R /ui /src/app
     cd /src/app
+    # QML is packaged from source and may have changed since the last UI build.
+    # The BB10 parser reports syntax errors in its output even when it exits zero.
+    LC_ALL=C lupdate assets/*.qml -ts /tmp/package-qml.ts > /tmp/package-qml.log 2>&1
+    if grep -i "error:" /tmp/package-qml.log; then exit 1; fi
     if [ "$BACKEND_NAME" != signalberryd ]; then
         sed -i "s|path=\"../build/signalberryd\"|path=\"../build/$BACKEND_NAME\"|" bar-descriptor.xml
         sed -i "/<\/configuration>/i \\        <asset path=\"../build/signalberry-audio\" type=\"Qnx/Elf\">signalberry-audio</asset>" bar-descriptor.xml
-        sed -i "/<permission>post_notification<\/permission>/a \\    <permission>record_audio</permission>" bar-descriptor.xml
     fi
     if [ "$BUNDLE_GNU_RUNTIME" = 1 ]; then
         sed -i "/<\/configuration>/i \\

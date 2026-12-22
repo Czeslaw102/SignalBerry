@@ -33,7 +33,7 @@ func (a *account) recordCall(owner, peer string, id uint64, sent int64, inbound 
 		return
 	}
 	if inserted {
-		a.changed()
+		a.changedChat(peer)
 		if inbound && outcome == "missed" {
 			a.wakeHub()
 		}
@@ -126,10 +126,8 @@ func (a *account) recentCalls(ctx context.Context, owner string, before int64) (
 	return calls, rows.Err()
 }
 
-func (a *account) addCallPreviews(ctx context.Context, owner string, byPeer map[string]contact, blocked map[string]bool) error {
-	rows, err := a.db.QueryContext(ctx, `SELECT c.peer,c.sent,c.inbound,c.outcome FROM call_history c
-		WHERE c.owner=? AND c.id=(SELECT newer.id FROM call_history newer
-			WHERE newer.owner=c.owner AND newer.peer=c.peer ORDER BY sent DESC,id DESC LIMIT 1)`, owner)
+func (a *account) addCallPreviews(ctx context.Context, owner string, byPeer map[string]contact, blocked map[string]bool, peers ...string) error {
+	rows, err := a.contactRows(ctx, `SELECT c.peer,c.sent,c.inbound,c.outcome FROM conversation_last_call h JOIN call_history c ON c.id=h.id WHERE h.owner=?`, "h.peer"+selectedPeers, owner, peers)
 	if err != nil {
 		return err
 	}
