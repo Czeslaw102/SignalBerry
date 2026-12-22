@@ -4,7 +4,7 @@ SignalBerry is an independent, native Signal linked-device client for BlackBerry
 
 Installation, QR linking, contact sync, text messages, attachments, and Hub integration have been exercised on physical BlackBerry hardware.
 
-Release **0.4.96.135** improves live updates in open chats and Hub cards, especially for accounts with long message histories. [Release notes](RELEASE_NOTES_0.4.96.135.md)
+
 
 ## Features
 
